@@ -1,11 +1,22 @@
 ## Interface: 16001, 120105
-## Title: |cffe6b862RUIN|r Warfront (retired)
-## Notes: Retired. RUIN uses Overlord Forever for world PvP; bounties and rally points moved to RUIN Muster.
+## Title: |cffe6b862RUIN|r Warfront
+## Notes: World PvP for every RUIN guild: an enemy radar with stealth alerts and healer marks, shared Kill on Sight lists, Most Wanted, bounties, enemy sightings, the War Room, your PvP record with achievements, and a kill announcer.
 ## Author: RUIN
-## Version: 0.3.2
+## Version: 0.3.3
 ## Dependencies: RUIN_Core
+## OptionalDeps: RUIN_Muster
 ## SavedVariables: RUIN_WarfrontDB
 ## IconTexture: Interface\Icons\INV_BannerPVP_01
 ## X-Category: Guild
+## Category: RUIN Gaming Companion App
 
 Warfront.lua
+Marks.lua
+Stats.lua
+Announcer.lua
+Wanted.lua
+Bounties.lua
+KoS.lua
+Sightings.lua
+Radar.lua
+WarRoom.lua

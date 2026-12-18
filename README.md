@@ -1,24 +1,26 @@
-# RUIN Warfront (retired)
+# RUIN Warfront
 
-> **Retired in October 2026.** The RUIN Gaming Companion App uses **Overlord Forever** for world PvP: its campaign, keeps, captures, call to arms, Most Wanted and leaderboards. What Overlord has no match for moved to **RUIN Muster** 0.3.3: bounties on rival guilds and players confirmed by a RUIN witness, and rally points (an event's meeting place on everyone's map, contested when RUIN Intel sees enemies nearby). Disable or remove this addon. The text below describes the last version.
+World PvP for every guild in the RUIN org: see who's around, know who to hunt, call it out together, and keep score.
 
-RUIN's own war in the open world: officer-set objectives captured by standing on them together, Call to Arms, bounties on rival guilds, and a weekly war record.
-
-Part of the RUIN addon suite. Requires **RUIN Core** (0.3.0 or later). With **RUIN Intel** installed, enemy sightings near an objective mark it contested and "under attack" calls show on your HUD.
+Part of the RUIN addon suite. Requires **RUIN Core**. With **RUIN Muster** installed, the War Room plans Muster's events and enemy sightings contest Muster's rally points.
 
 ## The experience
-- **Where it lives:** the Warfront tab in the RUIN window (Objectives, Bounties, War record), the on-screen HUD, pins on the world map and minimap, `/wf`, and key bindings for Call to Arms and opening the page.
-- **Objectives:** an officer stands somewhere that matters and presses *Mark objective here*. Everyone gets an alert; the HUD's arrow points to the nearest objective, and a radar shows the circle as you get close.
-- **Capturing:** enough RUIN members inside the circle (2 by default) for 60 seconds take it. The guild with the most members present gets the credit.
-- **Contested:** an Intel enemy sighting within about 300 yards of an objective marks it CONTESTED on the HUD, list and map for ten minutes.
-- **Call to Arms:** one press (bind it to a Steam Deck back button) alerts the org with your position; their HUD and map point to you for two minutes.
-- **Bounties:** officers post a bounty on a rival guild or player, with an optional reward. Kill one, target the body and press *Claim kill on target* (or `/wf claim`). Another RUIN member nearby confirms it (`/wf confirm` or the Confirm button); you can't confirm your own.
-- **War record:** captures (3 points) and confirmed bounties (2 points) add up per guild and per player each week, starting Tuesday. Officers share the week's record with members who log in later.
-- **Practice mode:** tick *Practice mode* or `/wf practice` to mark, capture and post bounties alone; practice items never leave your screen.
-- **Commands:** `/wf mark <name>`, `/wf help`, `/wf hud`, `/wf pins`, `/wf practice`, `/wf quorum <n>`, `/wf bounty guild|player <name> (reward)`, `/wf claim`, `/wf confirm`.
+- **Where it lives:** the Warfront tab in the RUIN window (Radar, Wanted, Kill on Sight, Sightings, War Room, Record, Settings), the radar window, marks over enemy nameplates and beside their portrait, `/wf` (or `/warfront`), and key bindings to open Warfront, show the radar, add your target to Kill on Sight, claim a bounty kill, report an enemy group and call for help.
+- **Radar:** the enemy players you can see, as far as the game shows nameplates, up to 60 yards (Warfront turns enemy nameplates on and shows them as far out as it can, and puts your settings back if you turn that off). A small movable window lists who's around, closest first, with their class, level, guild and marks. Alerts for every enemy, or only for Kill on Sight, Most Wanted and bountied ones (the default).
+- **Stealth alerts:** an enemy near you casting Stealth, Prowl, Vanish or Shadowmeld, or a rogue, druid or night elf near you who disappears while alive.
+- **Healers:** enemies seen healing get a healer mark on their nameplate, and the whole org learns who they are. `/wf healer` marks your target by hand.
+- **Kill on Sight:** shared lists of enemy players and guilds, each with a reason. Share an entry with the whole org, or tick *Guild only*. Whoever added an entry, or an officer, can take it down. Anyone on the list wears a skull, and seeing one tells the org where, with a pin on the map.
+- **Most Wanted:** when an enemy player kills a RUIN member, the org hears who did it. The list ranks this week's killers of RUIN members; *Slayers* counts RUIN's honorable kills, and *Recent* shows the latest deaths and kills.
+- **Bounties:** put a price on a rival guild or player. Kill one, target the body and press *Claim kill on target*; another RUIN member nearby confirms it.
+- **Sightings:** one button reports an enemy group or calls for help, with your location. Every RUIN member gets an alert and a map pin that fades over 30 minutes; one near a Muster rally point marks it CONTESTED.
+- **War Room:** split an event's sign-ups into squads, each with a leader and an objective, and write the after-action report afterwards.
+- **Record:** your kills, deaths, K/D, current and best streak, best multikill, and how you stand against every enemy you've met. Over 45 achievements, from First Blood to Legendary, Revenge, Healer Hunter and Nemesis.
+- **Kill announcer:** First Blood, Killing Spree, Rampage, Dominating, Unstoppable, Godlike and Legendary; Double, Triple, Multi, Mega and Monster Kill, big on your screen with the game's own sounds. When a RUIN member goes on a spree, you see it in chat.
+- **Practice mode:** `/wf practice`: post bounties, Kill on Sight entries and sightings that stay on your own screen.
+- **Commands:** `/wf radar [on|off|plates]`, `/wf kos [name]`, `/wf kos guild <name>`, `/wf kos remove <name>`, `/wf healer [name]`, `/wf bounty guild|player <name> (reward)`, `/wf claim`, `/wf confirm`, `/wf spot enemy|attack [detail]`, `/wf stats`, `/wf wanted`, `/wf war`, `/wf announce`, `/wf practice`, `/wf help`.
 
 ## What it shares with RUIN
-Objectives, your presence while you're inside an objective's circle (with your name, for capture credit), captures, Call to Arms with your position, bounties, kill claims with where they happened, confirmations, and the weekly record.
+Kill on Sight entries (with who added them and why), enemy healers seen, Kill on Sight sightings and your sighting reports with where, who killed you and who you killed (with the zone, and your streak), bounties, kill claims and confirmations. Your record and achievements stay on your computer.
 
 ## Notes
-Map pins are drawn on the map canvas and the minimap without changing Blizzard's map. The capture quorum, contest radius and points are first guesses for testing.
+WoW Forever keeps the combat log from addons, so Warfront sees enemies through nameplates, your target and mouseover, the spells they cast, and the game's kill and death messages. An enemy beyond nameplate range isn't on the radar.

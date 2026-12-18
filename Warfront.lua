@@ -1,1089 +1,448 @@
--- RUIN Warfront
--- Officers drop objectives on the map. RUIN members who stand in an
--- objective's circle capture it (needs a quorum, so one player cannot fake
--- it). A small HUD points to the nearest objective or call for help, and a
--- Call to Arms button alerts everyone in the org with your position.
--- Objectives and calls for help are pinned on the world map and minimap;
--- RUIN Intel sightings near an objective mark it contested. Officers post
--- bounties on rival guilds or players, claimed kills need a second RUIN
--- witness, and captures and bounties add up to a weekly war record.
+-- RUIN Warfront: world PvP for the RUIN org.
+-- What it does:
+--   * Radar (Radar.lua): the enemy players you can see, up to 60 yards (the
+--     game's nameplate distance), with stealth alerts, known healers marked
+--     and Kill on Sight, Most Wanted and bountied players called out.
+--   * Kill on Sight (KoS.lua): shared lists of enemy players and guilds, for
+--     the whole org or one guild; seeing one tells the org where.
+--   * Most Wanted (Wanted.lua) and bounties (Bounties.lua), moved here from
+--     RUIN Muster, and enemy sightings (Sightings.lua): "Enemy group" and
+--     "Under attack" reports with map pins, which contest Muster's rally points.
+--   * The War Room (WarRoom.lua): squads, leaders, objectives and after-action
+--     reports on RUIN Muster's events.
+--   * Your record (Stats.lua): kills, deaths, streaks, rivals and achievements,
+--     and the kill announcer (Announcer.lua): sprees and multikills on screen
+--     with the game's own sounds, and the org's sprees in your chat.
+-- WoW Forever keeps the combat log from addons, so everything here is seen
+-- through nameplates, targets, casts and the game's kill and death messages.
 local ADDON, ns = ...
 local R = RUIN_API
-if not R or (R.apiLevel or 1) < 3 then
-    print("|cff54b7d9[RUIN]|r Warfront needs a newer RUIN Core (0.3.0 or later).")
+if not R or (R.apiLevel or 1) < 8 then
+    print("|cff54b7d9[RUIN]|r Warfront needs a newer RUIN Core.")
     return
 end
 local W = R.Widgets
 local C = W.COLORS
 
-local M = R:RegisterModule("Warfront", { version = "0.3.2" })
+local WF = R:RegisterModule("Warfront", { version = "0.3.3" })
+ns.WF = WF
 
--- Retired: RUIN's world PvP runs on Overlord Forever, and Warfront's bounties
--- and rally points moved to RUIN Muster. Say so once per session.
-C_Timer.After(12, function()
-    print("|cff54b7d9[RUIN]|r Warfront is retired. RUIN uses Overlord Forever for world PvP; bounties and rally points are in RUIN Muster. You can disable or remove RUIN Warfront.")
-end)
+local DB_VERSION = 2
+local DEFAULTS = {
+    practice = false,
+    radar = { on = true, plates = true, window = true, alerts = "kos", stealth = true, healers = true, sound = true },
+    kos = { list = {}, share = true },
+    healers = {},
+    announce = { on = true, sound = true, org = true, size = 1 },
+    sightings = { alerts = { enemy = true, attack = true, kos = true }, pins = true },
+    wanted = nil, bounties = {}, claims = {},
+    stats = {},
+}
 
-local RADIUS = 0.02            -- fraction of the zone map (roughly 60-100 yards)
-local CAPTURE_SECONDS = 60
-local REPORT_EVERY = 5
-local PRESENCE_TTL = 12
-local OBJECTIVE_HOURS = 2
-local HELP_SECONDS = 120
-local CTA_COOLDOWN = 30
-local CONTEST_YARDS = 300            -- an Intel sighting this close contests an objective
-local CONTEST_SECONDS = 10 * 60
-local BOUNTY_DAYS = 7
-local CLAIM_SECONDS = 5 * 60         -- witnesses have this long to confirm a kill
-local WITNESS_YARDS = 200
-local WEEK = 7 * 86400
-local WEEK_OFFSET = 5 * 86400 + 15 * 3600   -- weeks start Tuesday 15:00 UTC
-local POINTS = { cap = 3, bounty = 2 }
+---------------------------------------------------------------------------
+-- Shared helpers (the other files use ns.U)
+---------------------------------------------------------------------------
+local U = {}
+ns.U = U
+function U.now() return GetServerTime() end
+function U.short(n) return R.Util.ShortName(n or "?") end
+function U.key(n) return U.short(n):lower() end
+function U.secret(v) return issecretvalue ~= nil and issecretvalue(v) == true end
+function U.same(a, b)
+    if R.SameName then return R:SameName(a, b) end
+    return U.key(a) == U.key(b)
+end
+function U.band(a, b) return (bit and bit.band and bit.band(a, b)) or (a % (b * 2) >= b and b or 0) end
+function U.zone() return (GetRealZoneText and GetRealZoneText()) or "" end
+function U.sane(t)
+    t = tonumber(t)
+    if not t then return nil end
+    if R.SaneTime then return R:SaneTime(t) end
+    return t
+end
+-- Practice: on with the page's check box or /wf practice, and by itself while
+-- not connected to RUIN. Practice things stay on your own screen.
+function U.practicing() return (ns.db and ns.db.practice) or not R:IsConnected() end
+-- Officers, the org admin and the Technical Officer may take down anyone's
+-- entries; everyone else only their own.
+function U.moderator(name)
+    if R.IsModeratorName then return R:IsModeratorName(name) == true end
+    return R:IsOfficerName(name)
+end
+function U.amModerator()
+    local me = R:GetPlayer()
+    return R:IsOfficer() or (me and me.name and U.moderator(me.name)) or false
+end
+-- Where you are: "Sub, Zone 45,62", map, x, y.
+function U.where()
+    local zone = GetZoneText and GetZoneText() or "?"
+    local sub = GetSubZoneText and GetSubZoneText() or ""
+    local coords = ""
+    local map, x, y = R.Map:PlayerPos()
+    if map then coords = (" %d,%d"):format(x * 100, y * 100) end
+    return (sub ~= "" and (sub .. ", ") or "") .. zone .. coords, map, x, y
+end
+-- The name (with realm when it's another) and guild of a unit you can see,
+-- or nil when the game hides them.
+function U.unitInfo(unit)
+    if not (unit and UnitExists and UnitExists(unit)) then return nil end
+    local ok, name, realm = pcall(UnitName, unit)
+    if not ok or type(name) ~= "string" or U.secret(name) or name == "" or name == UNKNOWNOBJECT then return nil end
+    if realm and realm ~= "" and not U.secret(realm) then name = name .. "-" .. realm end
+    local guild = GetGuildInfo and GetGuildInfo(unit)
+    if U.secret(guild) or type(guild) ~= "string" then guild = nil end
+    local _, class = UnitClass(unit)
+    if U.secret(class) then class = nil end
+    local level = UnitLevel and UnitLevel(unit)
+    if U.secret(level) then level = nil end
+    return name, guild, class, level
+end
+-- An enemy player (not you, not a friend).
+function U.isEnemyPlayer(unit)
+    if not (unit and UnitExists and UnitExists(unit) and UnitIsPlayer and UnitIsPlayer(unit)) then return false end
+    if UnitIsUnit and UnitIsUnit(unit, "player") then return false end
+    local ok, enemy = pcall(function()
+        if UnitIsEnemy then return UnitIsEnemy("player", unit) end
+        return UnitCanAttack and UnitCanAttack("player", unit)
+    end)
+    return ok and enemy == true
+end
+-- Kinds of entries go on the guild channel when marked guild-only, else the org's.
+function U.scope(guildOnly) return guildOnly and "GUILD" or "ORG" end
 
-local RADAR_SIZE, RING_DOTS          -- set in the navigation section
-local navTick                        -- defined in the navigation section
+-- Game sounds (WoW's own): by SOUNDKIT name, then by number, quietly.
+function U.sound(names, fallback)
+    if not PlaySound then return end
+    local kit = SOUNDKIT or {}
+    for _, n in ipairs(type(names) == "table" and names or { names }) do
+        local id = kit[n]
+        if id and pcall(PlaySound, id, "Master") then return end
+    end
+    if fallback then pcall(PlaySound, fallback, "Master") end
+end
 
-local DEFAULTS = { objectives = {}, hud = true, quorum = 2, hudPos = nil, practice = false,
-                   pins = true, bounties = {}, claims = {}, record = {} }
+-- Sends a message, and also under Muster's name to members whose Muster is
+-- older than the move (they still run these lists there).
+function U.send(kind, data, scope, priority, target)
+    WF:Send(kind, data, scope or "ORG", target, priority or R.PRIORITY.NORMAL)
+end
 
-local db
-local presence = {}            -- objective id -> { [guid] = time }
-local captureStart = {}        -- objective id -> time the quorum was first met
-local help                     -- latest Call to Arms
-local lastCTA = -999
+---------------------------------------------------------------------------
+-- Saved data: RUIN_WarfrontDB. The October 2026 Warfront's data (objectives)
+-- is set aside; Muster's PvP lists come along once.
+---------------------------------------------------------------------------
+local function deepDefaults(dst, src)
+    for k, v in pairs(src) do
+        if dst[k] == nil then
+            if type(v) == "table" then dst[k] = {}; deepDefaults(dst[k], v) else dst[k] = v end
+        elseif type(v) == "table" and type(dst[k]) == "table" and next(v) ~= nil then
+            deepDefaults(dst[k], v)
+        end
+    end
+end
+
+function ns.MigrateFromMuster(db)
+    local m = type(RUIN_MusterDB) == "table" and RUIN_MusterDB or nil
+    if not m or m.movedToWarfront then return false end
+    if type(m.wanted) == "table" then
+        -- merged with what Warfront has already (it may have run with Muster off)
+        if type(db.wanted) ~= "table" then db.wanted = m.wanted
+        else
+            for _, list in ipairs({ "deaths", "kills" }) do
+                local into = type(db.wanted[list]) == "table" and db.wanted[list] or {}
+                local have = {}
+                for _, e in ipairs(into) do have[tostring(e.k) .. "|" .. tostring(e.v) .. "|" .. tostring(e.t)] = true end
+                for _, e in ipairs(type(m.wanted[list]) == "table" and m.wanted[list] or {}) do
+                    if not have[tostring(e.k) .. "|" .. tostring(e.v) .. "|" .. tostring(e.t)] then into[#into + 1] = e end
+                end
+                table.sort(into, function(x, y) return (x.t or 0) < (y.t or 0) end)
+                db.wanted[list] = into
+            end
+        end
+    end
+    if type(m.bounties) == "table" then
+        for id, b in pairs(m.bounties) do db.bounties[id] = db.bounties[id] or b end
+    end
+    if type(m.claims) == "table" then
+        for id, c in pairs(m.claims) do db.claims[id] = db.claims[id] or c end
+    end
+    if type(m.world) == "table" and type(m.world.alerts) == "table" then
+        for _, k in ipairs({ "enemy", "attack" }) do
+            if m.world.alerts[k] ~= nil then db.sightings.alerts[k] = m.world.alerts[k] end
+        end
+        if m.world.pins ~= nil then db.sightings.pins = m.world.pins end
+    end
+    if m.practice ~= nil then db.practice = m.practice end
+    m.wanted, m.bounties, m.claims = nil, nil, nil
+    m.movedToWarfront = GetServerTime()
+    return true
+end
+
+local function loadDB()
+    if type(RUIN_WarfrontDB) ~= "table" or RUIN_WarfrontDB.v ~= DB_VERSION then
+        local old = type(RUIN_WarfrontDB) == "table" and RUIN_WarfrontDB or nil
+        RUIN_WarfrontDB = { v = DB_VERSION, retired = old and next(old) and old or nil }
+    end
+    local db = RUIN_WarfrontDB
+    deepDefaults(db, DEFAULTS)
+    ns.db = db
+    if ns.MigrateFromMuster(db) then
+        C_Timer.After(8, function()
+            WF:Print("Most Wanted, bounties and enemy sightings moved here from RUIN Muster, with everything you had.")
+        end)
+    end
+    return db
+end
+
+---------------------------------------------------------------------------
+-- The Warfront tab
+---------------------------------------------------------------------------
+local TABS = { "Radar", "Wanted", "Kill on Sight", "Sightings", "War Room", "Record", "Settings" }
+local SUBS = { Wanted = { "Most Wanted", "Bounties" } }
 local ui = {}
-local hud
+ns.UI = ui
+local function tabIndex(name) for i, n in ipairs(TABS) do if n == name then return i end end end
 
----------------------------------------------------------------------------
--- Position helpers
----------------------------------------------------------------------------
-local function myPos()
-    if not (C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition) then return nil end
-    local map = C_Map.GetBestMapForUnit("player")
-    if not map then return nil end
-    local pos = C_Map.GetPlayerMapPosition(map, "player")
-    if not pos then return nil end
-    local x, y = pos:GetXY()
-    if not x or (x == 0 and y == 0) then return nil end
-    return map, x, y
+local function refreshPage()
+    if not (ui.tabs and ui.panel and ui.panel:IsVisible()) then return end
+    local name = TABS[ui.tabs.selected or 1]
+    if name == "Radar" then ns.Radar.RefreshPage()
+    elseif name == "Wanted" then
+        if (ui.sub.Wanted.selected or 1) == 1 then ns.Wanted.Refresh() else ns.Bounties.Refresh() end
+    elseif name == "Kill on Sight" then ns.KoS.Refresh()
+    elseif name == "Sightings" then ns.Sightings.Refresh()
+    elseif name == "War Room" then if ns.WarRoom then ns.WarRoom.Refresh() end
+    elseif name == "Record" then ns.Stats.Refresh()
+    elseif name == "Settings" then ns.Settings.Refresh() end
+    local nw, nb = ns.Wanted.Count(), #ns.Bounties.Active()
+    ui.sub.Wanted:SetLabel(1, nw > 0 and ("Most Wanted (" .. nw .. ")") or "Most Wanted")
+    ui.sub.Wanted:SetLabel(2, nb > 0 and ("Bounties (" .. nb .. ")") or "Bounties")
+    ui.tabs:SetLabel(tabIndex("Wanted"), (nw + nb) > 0 and ("Wanted (" .. (nw + nb) .. ")") or "Wanted")
+    local ns_ = #ns.Sightings.Active()
+    ui.tabs:SetLabel(tabIndex("Sightings"), ns_ > 0 and ("Sightings (" .. ns_ .. ")") or "Sightings")
+    local nr = ns.Radar.Count()
+    ui.tabs:SetLabel(tabIndex("Radar"), nr > 0 and ("Radar (" .. nr .. ")") or "Radar")
 end
-
-local DIRS = { "E", "NE", "N", "NW", "W", "SW", "S", "SE" }
-local function describe(map, tx, ty)
-    local myMap, x, y = myPos()
-    if not myMap or myMap ~= map then return nil end
-    local dx, dy = tx - x, ty - y
-    local angle = math.atan2(-dy, dx)              -- map y grows downward
-    local dir = DIRS[math.floor(angle / (2 * math.pi) * 8 + 0.5) % 8 + 1]
-    local dist
-    if C_Map.GetMapWorldSize then
-        local w, hgt = C_Map.GetMapWorldSize(map)
-        if w and w > 0 then dist = math.sqrt((dx * w) ^ 2 + (dy * hgt) ^ 2) end
-    end
-    local inside = math.sqrt(dx * dx + dy * dy)
-    return dir, dist, inside
-end
-
-local function distanceText(map, x, y)
-    local dir, yards, frac = describe(map, x, y)
-    if not dir then return C.dim .. "other zone|r" end
-    if yards then return ("%d yd %s"):format(yards, dir) end
-    return ("%d%% %s"):format(frac * 100, dir)
-end
-
-local function newId()
-    return tostring(R:GetPlayerGUID() or "x"):sub(-5) .. math.random(1000, 9999)
-end
-
----------------------------------------------------------------------------
--- Objectives
----------------------------------------------------------------------------
-local function refresh() end   -- replaced once the page exists
-local function updateHUD() end
-local updatePins                -- map pins, defined below
-
-local function validObjective(o)
-    return type(o) == "table" and type(o.id) == "string" and type(o.name) == "string"
-        and type(o.map) == "number" and type(o.x) == "number" and type(o.y) == "number"
-end
-
--- Officers command the org. Without an org connection anyone can practice:
--- objectives stay on your own screen and a capture needs only you.
--- Practice mode is on when you switch it on (page checkbox or /wf practice),
--- and automatically while you're not connected to RUIN.
-local function practicing() return (db and db.practice) or not R:IsConnected() end
-local function canCommand() return R:IsOfficer() or practicing() end
-local function quorumFor(o) return (o.practice or practicing()) and 1 or (db.quorum or 2) end
-
-function M:Mark(name)
-    if not canCommand() then return self:Print("Only officers can set objectives.") end
-    name = (name or ""):sub(1, 30)
-    if name == "" then return self:Print("Give the objective a name.") end
-    local map, x, y = myPos()
-    if not map then return self:Print("Your map position can't be read here.") end
-    local now = GetServerTime()
-    local o = { id = newId(), name = name, map = map, x = x, y = y, r = RADIUS,
-                zone = GetZoneText and GetZoneText() or "?", by = UnitName("player"),
-                t = now, exp = now + OBJECTIVE_HOURS * 3600 }
-    if practicing() then o.practice = true end
-    db.objectives[o.id] = o
-    if o.practice then
-        self:Toast("Practice objective set: " .. name .. " (only you can see it)")
-    else
-        self:Send("OBJ", o, "ORG")
-        self:Toast("Objective set: " .. name)
-    end
-    updatePins()
-    refresh()
-end
-
--- Practice objectives are yours alone: they are never sent, and a capture
--- needs only you. Switching practice off clears them.
-function M:SetPractice(on)
-    db.practice = on and true or false
-    if not db.practice then
-        for id, o in pairs(db.objectives) do if o.practice then db.objectives[id] = nil end end
-        for id, b in pairs(db.bounties or {}) do if b.practice then db.bounties[id] = nil end end
-        for id, c in pairs(db.claims or {}) do if c.practice then db.claims[id] = nil end end
-    end
-    if ui.practiceCheck then ui.practiceCheck:Refresh() end
-    self:Print(db.practice
-        and "Practice mode on: mark objectives with /wf mark <name> or the page, and capture them alone. Only you see them."
-        or "Practice mode off. Practice objectives cleared.")
-    refresh()
-    updateHUD()
-end
-
-function M:Remove(id)
-    if not canCommand() then return end
-    db.objectives[id] = nil
-    self:Send("DEL", { id = id }, "ORG")
-    updatePins()
-    refresh()
-end
-
-function M:OnObjective(o, sender)
-    if not validObjective(o) then return end
-    local known = db.objectives[o.id]
-    if known and (known.holder or not o.holder) then return end
-    db.objectives[o.id] = o
-    if not known then
-        self:Toast(("New objective: %s in %s (%s)"):format(o.name, o.zone or "?", W.ClassName(sender)), { sound = true })
-    end
-    updatePins()
-    refresh()
-end
-
-function M:OnDelete(d)
-    if type(d.id) == "string" and db.objectives[d.id] then
-        db.objectives[d.id] = nil
-        refresh()
-    end
-end
-
-function M:OnHere(d)
-    if type(d.id) ~= "string" or type(d.g) ~= "string" or not db.objectives[d.id] then return end
-    presence[d.id] = presence[d.id] or {}
-    presence[d.id][d.g] = { t = GetTime(), gu = type(d.gu) == "string" and d.gu or "RUIN",
-                            n = type(d.n) == "string" and d.n:sub(1, 40) or nil }
-end
-
-local recordCapture   -- war record, defined below
-
-function M:OnCapture(d, sender)
-    local o = type(d.id) == "string" and db.objectives[d.id]
-    if not o or o.holder then return end
-    o.holder, o.heldAt, o.heldBy = d.gu or "RUIN", tonumber(d.at) or GetServerTime(), sender
-    self:Toast(("%s captured by %s!"):format(o.name, o.holder), { sound = true })
-    if not o.practice then recordCapture(o, d) end
-    refresh()
-end
-
--- Officers answer a newcomer with the objectives they know.
-function M:OnAsk()
-    if not R:IsOfficer() then return end
-    C_Timer.After(2 + math.random() * 6, function()
-        for _, o in pairs(db.objectives) do
-            if not o.practice then self:Send("OBJ", o, "ORG", nil, R.PRIORITY.BULK) end
-        end
-    end)
-end
-
----------------------------------------------------------------------------
--- Call to Arms
----------------------------------------------------------------------------
-function M:CallToArms()
-    if GetTime() - lastCTA < CTA_COOLDOWN then return self:Print("Call to Arms is on cooldown.") end
-    local map, x, y = myPos()
-    lastCTA = GetTime()
-    self:Send("CTA", { map = map, x = x, y = y, zone = GetZoneText and GetZoneText() or "?",
-                       sz = GetSubZoneText and GetSubZoneText() or "" }, "ORG", nil, R.PRIORITY.ALERT)
-    self:Print("Call to Arms sent to RUIN.")
-end
-
-function M:OnCallToArms(d, sender)
-    help = { name = sender, map = d.map, x = d.x, y = d.y, zone = d.zone, sz = d.sz, t = GetTime() }
-    local where = (d.sz and d.sz ~= "") and (d.sz .. ", " .. tostring(d.zone)) or tostring(d.zone)
-    self:Toast(("CALL TO ARMS: %s needs help at %s"):format(W.ClassName(sender), where), { sound = true })
-    updateHUD()
-end
-
----------------------------------------------------------------------------
--- Presence and capture loop
----------------------------------------------------------------------------
-local function tick()
-    local me, now, serverNow = R:GetPlayerGUID(), GetTime(), GetServerTime()
-    for id, o in pairs(db.objectives) do
-        if (o.exp or 0) < serverNow then db.objectives[id] = nil end
-    end
-
-    local map, x, y = myPos()
-    for id, o in pairs(db.objectives) do
-        if map and o.map == map then
-            local dx, dy = o.x - x, o.y - y
-            if math.sqrt(dx * dx + dy * dy) <= (o.r or RADIUS) then
-                local myGuild = R:GetPlayer().guild or "RUIN"
-                presence[id] = presence[id] or {}
-                presence[id][me] = { t = now, gu = myGuild, n = UnitName("player") }
-                if not o.practice then M:Send("HERE", { id = id, g = me, gu = myGuild, n = UnitName("player") }, "ORG") end
-            end
-        end
-        -- Count who is in the circle. The guild with the most members present
-        -- gets the credit; the lowest GUID present announces it (one sender).
-        local count, lowest, perGuild = 0, nil, {}
-        for g, p in pairs(presence[id] or {}) do
-            if now - p.t <= PRESENCE_TTL then
-                count = count + 1
-                perGuild[p.gu] = (perGuild[p.gu] or 0) + 1
-                if not lowest or g < lowest then lowest = g end
-            else
-                presence[id][g] = nil
-            end
-        end
-        o.here = count
-        if not o.holder and count >= quorumFor(o) then
-            captureStart[id] = captureStart[id] or now
-            o.progress = math.min(1, (now - captureStart[id]) / CAPTURE_SECONDS)
-            if o.progress >= 1 and lowest == me then
-                local guild, best = "RUIN", 0
-                for gu, n in pairs(perGuild) do
-                    if n > best or (n == best and gu < guild) then guild, best = gu, n end
-                end
-                local who = {}
-                for _, pr in pairs(presence[id] or {}) do
-                    if pr.n and #who < 10 then who[#who + 1] = pr.n end
-                end
-                local cap = { id = id, at = serverNow, gu = guild, p = who }
-                if not o.practice then
-                    M:Send("CAP", cap, "ORG", nil, R.PRIORITY.ALERT)
-                end
-                M:OnCapture(cap, UnitName("player"))
-            end
-        else
-            captureStart[id], o.progress = nil, nil
-        end
-    end
-    if help and now - help.t > HELP_SECONDS then help = nil end
-    for _, o in pairs(db.objectives) do
-        if o.contested and serverNow - (o.contested.t or 0) > CONTEST_SECONDS then o.contested = nil end
-    end
-    updatePins()
-    updateHUD()
-    refresh()
-end
-
----------------------------------------------------------------------------
--- Map pins: objectives and the latest call for help
----------------------------------------------------------------------------
-local OBJ_ICON = "Interface\\Icons\\INV_BannerPVP_01"
-local CTA_ICON = "Interface\\Icons\\Ability_Warrior_BattleShout"
-
-local function objectiveState(o)
-    if o.contested then
-        return "Contested" .. ((o.contested.text or "") ~= "" and (": " .. o.contested.text) or "")
-    elseif o.holder then
-        return "Held by " .. o.holder
-    elseif o.progress then
-        return ("Capturing: %d%%"):format(o.progress * 100)
-    end
-    return "Open"
-end
-
-updatePins = function()
-    if not db then return end
-    if not db.pins then R.Map:ClearPins("Warfront"); return end
-    local keep = {}
-    for id, o in pairs(db.objectives) do
-        local color = o.contested and { 1, 0.55, 0.1 } or (o.holder and { 0.3, 1, 0.3 } or { 0.77, 0.12, 0.23 })
-        R.Map:SetPin("Warfront", "o" .. id, { map = o.map, x = o.x, y = o.y, icon = OBJ_ICON, color = color,
-            title = o.name, text = objectiveState(o) .. "  ·  set by " .. tostring(o.by) })
-        keep["o" .. id] = true
-    end
-    if help and help.map then
-        R.Map:SetPin("Warfront", "help", { map = help.map, x = help.x, y = help.y, icon = CTA_ICON,
-            color = { 1, 0.15, 0.15 }, title = "Call to Arms: " .. R.Util.ShortName(help.name or "?"),
-            text = tostring(help.zone or "") })
-        keep.help = true
-    end
-    for id in pairs(R.Map:GetPins("Warfront")) do
-        if not keep[id] then R.Map:RemovePin("Warfront", id) end
-    end
-end
-
----------------------------------------------------------------------------
--- Contested objectives: RUIN Intel enemy sightings near an objective.
--- An Intel "under attack" call also points your HUD at that member.
----------------------------------------------------------------------------
-local function yardsBetween(map, x1, y1, x2, y2)
-    if not (C_Map and C_Map.GetMapWorldSize) then return nil end
-    local w, h = C_Map.GetMapWorldSize(map)
-    if not w or w <= 0 then return nil end
-    local dx, dy = (x2 - x1) * w, (y2 - y1) * h
-    return math.sqrt(dx * dx + dy * dy)
-end
-
-local function onIntelSpot(sp)
-    if type(sp) ~= "table" or type(sp.map) ~= "number" then return end
-    if sp.kind == "attack" and not sp.mine then
-        help = { name = sp.by, map = sp.map, x = sp.x, y = sp.y, zone = sp.where, sz = "", t = GetTime() }
-    end
-    if sp.kind == "enemy" then
-        local now = GetServerTime()
-        for _, o in pairs(db.objectives) do
-            local tx, ty = R.Map:Translate(sp.map, sp.x, sp.y, o.map)
-            local yards = tx and yardsBetween(o.map, o.x, o.y, tx, ty)
-            if yards and yards <= CONTEST_YARDS then
-                local fresh = not o.contested
-                o.contested = { t = now, text = sp.text or "", by = sp.by }
-                if fresh then
-                    M:Toast(("%s is contested%s (%s)"):format(o.name,
-                        (sp.text or "") ~= "" and (": " .. sp.text) or "", W.ClassName(sp.by)), { sound = true })
-                end
-            end
-        end
-    end
-    updatePins()
-    updateHUD()
-    refresh()
-end
-
----------------------------------------------------------------------------
--- War record: captures and confirmed bounties, per week, by guild and player
----------------------------------------------------------------------------
-local function weekKey(t) return math.floor(((t or GetServerTime()) - WEEK_OFFSET) / WEEK) end
-
-local function recordFor(key)
-    local rec = db.record[key]
-    if not rec then
-        rec = { guilds = {}, players = {}, seen = {} }
-        db.record[key] = rec
-        -- keep the last four weeks
-        for k in pairs(db.record) do if k < key - 3 then db.record[k] = nil end end
-    end
-    return rec
-end
-
-local function bump(tbl, name, field)
-    if type(name) ~= "string" or name == "" then return end
-    local e = tbl[name] or { c = 0, b = 0 }
-    e[field] = (e[field] or 0) + 1
-    tbl[name] = e
-end
-
-recordCapture = function(o, d)
-    local rec = recordFor(weekKey(tonumber(d.at)))
-    if rec.seen["c" .. o.id] then return end
-    rec.seen["c" .. o.id] = true
-    bump(rec.guilds, d.gu or "RUIN", "c")
-    for _, n in ipairs(type(d.p) == "table" and d.p or {}) do bump(rec.players, R.Util.ShortName(n), "c") end
-end
-
-local function recordBounty(claim)
-    local rec = recordFor(weekKey(claim.t))
-    if rec.seen["b" .. claim.id] then return end
-    rec.seen["b" .. claim.id] = true
-    bump(rec.guilds, claim.gu or "RUIN", "b")
-    bump(rec.players, R.Util.ShortName(claim.by), "b")
-end
-
--- Officers share this week's record with members who just connected; the
--- larger count wins for each guild and player.
-function M:OnRecord(d)
-    if type(d.k) ~= "number" or type(d.g) ~= "table" or type(d.p) ~= "table" then return end
-    local rec = recordFor(d.k)
-    for _, pair in ipairs({ { rec.guilds, d.g }, { rec.players, d.p } }) do
-        local mine, theirs = pair[1], pair[2]
-        for name, e in pairs(theirs) do
-            if type(name) == "string" and type(e) == "table" then
-                local cur = mine[name] or { c = 0, b = 0 }
-                cur.c = math.max(cur.c or 0, tonumber(e.c) or 0)
-                cur.b = math.max(cur.b or 0, tonumber(e.b) or 0)
-                mine[name] = cur
-            end
-        end
-    end
-    refresh()
-end
-
-local function leaderboard(key)
-    local rec = db.record[key]
-    local guilds, players = {}, {}
-    if rec then
-        for name, e in pairs(rec.guilds) do
-            guilds[#guilds + 1] = { name = name, c = e.c or 0, b = e.b or 0, pts = (e.c or 0) * POINTS.cap + (e.b or 0) * POINTS.bounty }
-        end
-        for name, e in pairs(rec.players) do
-            players[#players + 1] = { name = name, c = e.c or 0, b = e.b or 0, pts = (e.c or 0) * POINTS.cap + (e.b or 0) * POINTS.bounty }
-        end
-    end
-    local function byPoints(a, b) if a.pts ~= b.pts then return a.pts > b.pts end return a.name < b.name end
-    table.sort(guilds, byPoints)
-    table.sort(players, byPoints)
-    return guilds, players
-end
-
----------------------------------------------------------------------------
--- Bounties: officers name a rival guild or player; a claimed kill counts
--- once another RUIN member confirms it.
----------------------------------------------------------------------------
-local function activeBounties()
-    local list, now = {}, GetServerTime()
-    for id, b in pairs(db.bounties) do
-        if (b.exp or 0) < now then db.bounties[id] = nil else list[#list + 1] = b end
-    end
-    table.sort(list, function(a, b) return (a.t or 0) > (b.t or 0) end)
-    return list
-end
-
-function M:PostBounty(target, kind, reward)
-    if not canCommand() then return self:Print("Only officers can post bounties.") end
-    target = R.Util.Trim(target or ""):sub(1, 40)
-    if target == "" then return self:Print("Name the guild or player for the bounty.") end
-    local now = GetServerTime()
-    local b = { id = newId(), target = target, kind = kind == "Player" and "Player" or "Guild",
-                reward = R.Util.Trim(reward or ""):sub(1, 40), by = UnitName("player"), t = now,
-                exp = now + BOUNTY_DAYS * 86400 }
-    if practicing() then b.practice = true end
-    db.bounties[b.id] = b
-    if not b.practice then self:Send("BOUNTY", b, "ORG") end
-    self:Toast(("Bounty posted on %s %s%s"):format(b.kind == "Guild" and "guild" or "player", b.target,
-        b.reward ~= "" and (" (" .. b.reward .. ")") or ""))
-    refresh()
-end
-
-function M:RemoveBounty(id)
-    local b = db.bounties[id]
-    if not b or not canCommand() then return end
-    db.bounties[id] = nil
-    if not b.practice then self:Send("BDEL", { id = id }, "ORG") end
-    refresh()
-end
-
-function M:OnBounty(b, sender)
-    if type(b) ~= "table" or type(b.id) ~= "string" or type(b.target) ~= "string" or type(b.exp) ~= "number" then return end
-    local known = db.bounties[b.id]
-    db.bounties[b.id] = b
-    if not known and b.exp > GetServerTime() then
-        self:Toast(("Bounty on %s %s%s, posted by %s"):format(b.kind == "Player" and "player" or "guild", b.target,
-            (b.reward or "") ~= "" and (" (" .. b.reward .. ")") or "", W.ClassName(sender)))
-    end
-    refresh()
-end
-
-function M:OnBountyDelete(d)
-    if type(d.id) == "string" and db.bounties[d.id] then db.bounties[d.id] = nil; refresh() end
-end
-
-local function secret(v) return issecretvalue and issecretvalue(v) end
-
-local function matchBounty(name, guild)
-    for _, b in ipairs(activeBounties()) do
-        if b.kind == "Player" and name and b.target:lower() == R.Util.ShortName(name):lower() then return b end
-        if b.kind == "Guild" and guild and b.target:lower() == guild:lower() then return b end
-    end
-end
-
--- Target the corpse of an enemy player you killed, then claim.
-function M:ClaimKill()
-    if not (UnitExists and UnitExists("target") and UnitIsPlayer and UnitIsPlayer("target")) then
-        return self:Print("Target the enemy player you killed (their body), then claim the bounty.")
-    end
-    if UnitIsFriend and UnitIsFriend("player", "target") then return self:Print("That's not an enemy player.") end
-    if UnitIsDeadOrGhost and not UnitIsDeadOrGhost("target") then return self:Print("They're still alive!") end
-    local name = UnitName("target")
-    local guild = GetGuildInfo and GetGuildInfo("target")
-    if secret(name) or secret(guild) then return self:Print("The game is hiding that player's details right now; try again out of combat.") end
-    local b = matchBounty(name, guild)
-    if not b then
-        return self:Print(("No bounty on %s%s."):format(tostring(name), guild and (" <" .. guild .. ">") or ""))
-    end
-    local map, x, y = myPos()
-    local p = R:GetPlayer()
-    local c = { id = newId(), b = b.id, v = R.Util.ShortName(name), vg = guild, by = p.name, gu = p.guild,
-                t = GetServerTime(), map = map, x = x, y = y }
-    if b.practice then
-        c.practice, c.confirmed = true, "practice"
-        db.claims[c.id] = c
-        self:Toast(("Practice bounty: you killed %s. Confirmed (practice needs no witness)."):format(c.v))
-        refresh()
-        return
-    end
-    db.claims[c.id] = c
-    self:Send("CLAIM", c, "ORG", nil, R.PRIORITY.ALERT)
-    self:Toast(("Bounty claim sent: %s%s. A RUIN member who saw it must confirm."):format(c.v, guild and (" <" .. guild .. ">") or ""))
-    refresh()
-end
-
-function M:OnClaim(c, sender)
-    if type(c) ~= "table" or type(c.id) ~= "string" or type(c.b) ~= "string" or type(c.v) ~= "string" then return end
-    if db.claims[c.id] then return end
-    c.by = sender
-    db.claims[c.id] = c
-    local near = c.map and select(3, R.Map:Offset(c.map, c.x, c.y))
-    if near and near <= WITNESS_YARDS then
-        self:Toast(("Did you see %s kill %s? Confirm on the Warfront Bounties page or /wf confirm."):format(
-            W.ClassName(sender), c.v), { sound = true })
-    end
-    refresh()
-end
-
--- Confirm the newest open claim (or a given one) as a witness.
-function M:Confirm(id)
-    local now, best = GetServerTime(), nil
-    for cid, c in pairs(db.claims) do
-        local open = not c.confirmed and now - (c.t or 0) <= CLAIM_SECONDS and c.by ~= UnitName("player")
-        if open and (cid == id or (not id and (not best or c.t > best.t))) then best = c end
-    end
-    if not best then return self:Print("No bounty claim waiting for a witness.") end
-    self:Send("CONFIRM", { c = best.id }, "ORG", nil, R.PRIORITY.ALERT)
-    self:OnConfirm({ c = best.id }, UnitName("player"))
-end
-
-function M:OnConfirm(d, sender)
-    local c = type(d.c) == "string" and db.claims[d.c]
-    if not c or c.confirmed or R.Util.ShortName(sender) == R.Util.ShortName(c.by or "") then return end
-    c.confirmed = sender
-    recordBounty(c)
-    self:Toast(("Bounty confirmed: %s killed %s%s, witnessed by %s."):format(W.ClassName(c.by), c.v,
-        c.vg and (" <" .. c.vg .. ">") or "", W.ClassName(sender)), { sound = true })
-    refresh()
-end
-
-local function openClaims()
-    local list, now = {}, GetServerTime()
-    for id, c in pairs(db.claims) do
-        if now - (c.t or 0) > 86400 then
-            db.claims[id] = nil
-        elseif now - (c.t or 0) <= CLAIM_SECONDS or c.confirmed then
-            list[#list + 1] = c
-        end
-    end
-    table.sort(list, function(a, b) return (a.t or 0) > (b.t or 0) end)
-    return list
-end
-
----------------------------------------------------------------------------
--- HUD
----------------------------------------------------------------------------
-local function nearestObjective()
-    local myMap = myPos()
-    local best, bestScore
-    for _, o in pairs(db.objectives) do
-        local score = (o.map == myMap) and 0 or 1
-        if not best or score < bestScore or (score == bestScore and (o.t or 0) > (best.t or 0)) then
-            best, bestScore = o, score
-        end
-    end
-    return best
-end
-
----------------------------------------------------------------------------
--- Navigation: on-screen arrow and radar. Addons can't draw in the 3D world,
--- so the circle is shown top-down on screen instead.
----------------------------------------------------------------------------
-RADAR_SIZE, RING_DOTS = 150, 36
-local navAcc = 0
-
-local function navTarget()
-    if help and help.map then return help, false end
-    local o = nearestObjective()
-    return o, o ~= nil
-end
-
-local function worldSize(map)
-    if C_Map.GetMapWorldSize then
-        local w, h = C_Map.GetMapWorldSize(map)
-        if w and w > 0 and h and h > 0 then return w, h, true end
-    end
-    return 1000, 1000, false        -- unknown scale: still right for direction
-end
-
-navTick = function(self, elapsed)
-    navAcc = navAcc + (elapsed or 0)
-    if navAcc < 0.03 then return end
-    navAcc = 0
-    local radar = self.radar
-    local t, isObjective = navTarget()
-    local map, px, py = myPos()
-    local facing = GetPlayerFacing and GetPlayerFacing()
-    if not t or not map or t.map ~= map or not facing then
-        self.arrow:Hide()
-        radar:Hide()
-        return
-    end
-    local w, h, known = worldSize(map)
-    local east, north = (t.x - px) * w, -(t.y - py) * h          -- yards (map y grows south)
-    local dist = math.sqrt(east * east + north * north)
-    local radius = isObjective and (t.r or RADIUS) * w or 0
-    local inside = isObjective and dist <= radius
-
-    -- Arrow: bearing from north, counter-clockwise, minus where you face.
-    self.arrow:SetRotation(math.atan2(-east, north) - facing)
-    if inside then self.arrow:SetVertexColor(0.3, 1, 0.3) else self.arrow:SetVertexColor(1, 0.82, 0.2) end
-    self.arrow:Show()
-
-    if not isObjective or dist > radius * 3 + 40 then
-        radar:Hide()
-        return
-    end
-    radar:Show()
-    local half = RADAR_SIZE / 2 - 8
-    local scale = half / math.max(radius * 2.2, 30)
-    local cf, sf = math.cos(facing), math.sin(facing)
-    local cx = (east * cf + north * sf) * scale                    -- right of you
-    local cy = (-east * sf + north * cf) * scale                   -- ahead of you
-    local R = radius * scale
-    local spin = GetTime() * 0.5
-    local r, g, b = 1, 0.8, 0.2
-    if inside then r, g, b = 0.3, 1, 0.3 end
-    local n = #radar.dots
-    for i, d in ipairs(radar.dots) do
-        local a = (i / n) * 2 * math.pi + spin
-        local x, y = cx + R * math.cos(a), cy + R * math.sin(a)
-        if x * x + y * y > half * half then
-            d:Hide()
-        else
-            d:ClearAllPoints()
-            d:SetPoint("CENTER", radar, "CENTER", x, y)
-            d:SetVertexColor(r, g, b, 0.9)
-            d:Show()
-        end
-    end
-    if cx * cx + cy * cy <= half * half then
-        radar.center:ClearAllPoints()
-        radar.center:SetPoint("CENTER", radar, "CENTER", cx, cy)
-        radar.center:SetVertexColor(r, g, b, 1)
-        radar.center:Show()
-    else
-        radar.center:Hide()
-    end
-    if inside then
-        radar.label:SetText(C.good .. "In the circle|r")
-    elseif known then
-        radar.label:SetText(("%d yd to the edge"):format(math.max(0, dist - radius)))
-    else
-        radar.label:SetText("Head for the ring")
-    end
-end
-
-local function createHUD()
-    hud = W.HudFrame("RUIN_WarfrontHUD", "Warfront", db, "hudPos", { "TOP", UIParent, "TOP", 0, -70 })
-    hud:SetSize(320, 58)
-    -- Direction arrow: points at the target and turns as you turn.
-    hud.arrow = hud:CreateTexture(nil, "ARTWORK")
-    hud.arrow:SetTexture("Interface\\Minimap\\MinimapArrow")
-    hud.arrow:SetSize(34, 34)
-    hud.arrow:SetPoint("LEFT", 6, 0)
-    hud.arrow:Hide()
-    hud.line1 = W.Label(hud, "", "GameFontNormal")
-    hud.line1:SetPoint("TOPLEFT", 46, -9)
-    hud.line1:SetPoint("RIGHT", hud, "RIGHT", -70, 0)
-    hud.line2 = W.Label(hud, "", "GameFontHighlightSmall")
-    hud.line2:SetPoint("TOPLEFT", 46, -30)
-    hud.line2:SetPoint("RIGHT", hud, "RIGHT", -70, 0)
-    hud.cta = W.Button(hud, "Help!", 56, function() M:CallToArms() end)
-    hud.cta:SetPoint("RIGHT", hud, "RIGHT", -8, 0)
-
-    -- Radar: a top-down view of the objective's circle around you, forward
-    -- at the top. The ring spins slowly and turns green when you're inside.
-    local radar = CreateFrame("Frame", "RUIN_WarfrontRadar", hud, (not W.Skin and BackdropTemplateMixin) and "BackdropTemplate" or nil)
-    radar:SetSize(RADAR_SIZE, RADAR_SIZE)
-    radar:SetPoint("TOP", hud, "BOTTOM", 0, -6)
-    if W.Skin then
-        W.Skin(radar, "bg", 0.8, "border")           -- RUIN navy (Core 0.3.1+)
-    elseif radar.SetBackdrop then
-        radar:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-                            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16,
-                            edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-        radar:SetBackdropColor(0.02, 0.02, 0.03, 0.75)
-        radar:SetBackdropBorderColor(0.7, 0.1, 0.1, 1)
-    end
-    radar.dots = {}
-    for i = 1, RING_DOTS do
-        local d = radar:CreateTexture(nil, "OVERLAY")
-        d:SetColorTexture(1, 1, 1, 1)
-        d:SetSize(5, 5)
-        d:Hide()
-        radar.dots[i] = d
-    end
-    radar.center = radar:CreateTexture(nil, "OVERLAY")
-    radar.center:SetColorTexture(1, 1, 1, 1)
-    radar.center:SetSize(7, 7)
-    radar.center:SetRotation(math.pi / 4)
-    radar.me = radar:CreateTexture(nil, "OVERLAY")
-    radar.me:SetTexture("Interface\\Minimap\\MinimapArrow")
-    radar.me:SetSize(22, 22)
-    radar.me:SetPoint("CENTER")
-    radar.label = W.Label(radar, "", "GameFontHighlightSmall")
-    radar.label:SetPoint("BOTTOM", 0, 6)
-    radar:Hide()
-    hud.radar = radar
-
-    hud:SetScript("OnUpdate", function(self, elapsed) navTick(self, elapsed) end)
-    hud:Hide()
-end
-
-updateHUD = function()
-    if not db then return end
-    if not hud then createHUD() end
-    local o = nearestObjective()
-    if not db.hud or (not o and not help) then hud:Hide(); return end
-    hud:Show()
-    if help then
-        hud.line1:SetText(C.bad .. "Help: |r" .. W.ClassName(help.name) .. "  " .. (help.map and distanceText(help.map, help.x, help.y) or tostring(help.zone)))
-        hud.line2:SetText(o and (C.dim .. "Objective: " .. o.name .. "|r") or "")
-        return
-    end
-    hud.line1:SetText(C.gold .. o.name .. "|r  " .. distanceText(o.map, o.x, o.y))
-    local status
-    if o.contested then
-        status = "|cffff8c1aCONTESTED|r " .. C.dim .. W.Ago(GetServerTime() - o.contested.t) .. "|r"
-            .. ((o.contested.text or "") ~= "" and ("  " .. o.contested.text) or "")
-    elseif o.holder then
-        status = C.good .. "Held by " .. o.holder .. "|r " .. C.dim .. W.Ago(GetServerTime() - (o.heldAt or 0)) .. "|r"
-    elseif o.progress then
-        status = ("Capturing: %d%%  (%d here)"):format(o.progress * 100, o.here or 0)
-    else
-        status = ("Open  ·  %d of %d needed here"):format(o.here or 0, quorumFor(o))
-    end
-    hud.line2:SetText(status)
-end
-
----------------------------------------------------------------------------
--- Page
----------------------------------------------------------------------------
-local function buildObjectives(page)
-    local cta = W.Button(page, "|T" .. CTA_ICON .. ":16:16|t Call to Arms", 140, function() M:CallToArms() end)
-    cta:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, 2)
-    local hudCheck = W.Check(page, "Show HUD", function() return db.hud end, function(v) db.hud = v; updateHUD() end)
-    hudCheck:SetPoint("TOPLEFT", 0, 2)
-    local pinCheck = W.Check(page, "Map pins", function() return db.pins end, function(v) db.pins = v; updatePins() end)
-    pinCheck:SetPoint("TOPLEFT", 110, 2)
-    ui.practiceCheck = W.Check(page, "Practice mode", function() return db.practice end,
-        function(v) M:SetPractice(v) end)
-    ui.practiceCheck:SetPoint("TOPLEFT", 220, 2)
-
-    ui.officer = W.Card(page)
-    ui.officer:SetPoint("TOPLEFT", 0, -28)
-    ui.officer:SetPoint("RIGHT", page, "RIGHT", -4, 0)
-    ui.officer:SetHeight(34)
-    local nameBox = W.EditBox(ui.officer, 200)
-    nameBox:SetPoint("LEFT", 10, 0)
-    local mark = W.Button(ui.officer, "|T" .. OBJ_ICON .. ":16:16|t Mark objective here", 180, function()
-        M:Mark(nameBox:GetText()); nameBox:SetText("")
-    end)
-    mark:SetPoint("LEFT", nameBox, "RIGHT", 8, 0)
-    local hint = W.Label(ui.officer, C.dim .. "officers, or practice solo|r", "GameFontHighlightSmall")
-    hint:SetPoint("LEFT", mark, "RIGHT", 8, 0)
-
-    ui.list = W.List(page, 26, function(row)
-        row.icon = row:CreateTexture(nil, "ARTWORK")
-        row.icon:SetSize(18, 18)
-        row.icon:SetPoint("LEFT", 4, 0)
-        row.text = W.Label(row, "")
-        row.text:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
-        row.text:SetPoint("RIGHT", row, "RIGHT", -70, 0)
-        row.text:SetWordWrap(false)
-        row.del = W.Button(row, "Remove", 66)
-        row.del:SetPoint("RIGHT", row, "RIGHT", 0, 0)
-    end, function(row, o)
-        row.icon:SetTexture(OBJ_ICON)
-        local state = o.contested and ("|cffff8c1acontested|r")
-            or (o.holder and (C.good .. "held by " .. o.holder .. "|r"))
-            or (o.progress and ("capturing " .. math.floor(o.progress * 100) .. "%")) or (C.dim .. "open|r")
-        row.text:SetText(("%s%s|r  %s  ·  %s  ·  %s  ·  %d here  %s· %s|r"):format(C.gold, o.name, o.zone or "?",
-            distanceText(o.map, o.x, o.y), state, o.here or 0, C.dim, o.by or "?"))
-        row.del:SetShown(canCommand())
-        row.del:SetScript("OnClick", function() M:Remove(o.id) end)
-        row.tip = function(tip)
-            tip:AddLine(o.name, 0.77, 0.12, 0.23)
-            tip:AddLine(objectiveState(o), 1, 1, 1, true)
-            tip:AddLine(("%s  ·  set by %s, %s"):format(o.zone or "?", tostring(o.by), W.Ago(GetServerTime() - (o.t or 0))), 0.7, 0.7, 0.7)
-            if o.exp then tip:AddLine("Expires in " .. W.Duration(o.exp - GetServerTime()), 0.6, 0.6, 0.6) end
-        end
-    end)
-    ui.list:SetEmptyText("No objectives tonight. Officers mark ground worth holding; it appears here, on the HUD and on your map.")
-    ui.list.frame:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -24, 22)
-
-    ui.foot = W.Label(page, "", "GameFontHighlightSmall")
-    ui.foot:SetPoint("BOTTOMLEFT", 0, 2)
-    ui.foot:SetPoint("RIGHT", page, "RIGHT", -10, 0)
-end
-
-local function buildBounties(page)
-    ui.bountyCard = W.Card(page)
-    ui.bountyCard:SetPoint("TOPLEFT", 0, 0)
-    ui.bountyCard:SetPoint("RIGHT", page, "RIGHT", -4, 0)
-    ui.bountyCard:SetHeight(58)
-    local f = ui.bountyCard
-    local h = W.Header(f, "Post a bounty")
-    h:SetPoint("TOPLEFT", 8, -6)
-    ui.bKind = "Guild"
-    local kind = W.Cycle(f, 80, { "Guild", "Player" }, function() return ui.bKind end, function(v) ui.bKind = v end)
-    kind:SetPoint("TOPLEFT", 8, -26)
-    local target = W.EditBox(f, 190)
-    target:SetPoint("LEFT", kind, "RIGHT", 10, 0)
-    local rl = W.Label(f, C.dim .. "reward|r", "GameFontHighlightSmall")
-    rl:SetPoint("LEFT", target, "RIGHT", 8, 0)
-    local reward = W.EditBox(f, 110)
-    reward:SetPoint("LEFT", rl, "RIGHT", 6, 0)
-    local post = W.Button(f, "Post", 64, function()
-        M:PostBounty(target:GetText(), ui.bKind, reward:GetText())
-        target:SetText(""); reward:SetText("")
-    end)
-    post:SetPoint("LEFT", reward, "RIGHT", 8, 0)
-
-    ui.bountyHeader = W.Header(page, "Open bounties")
-    ui.bountyList = W.List(page, 24, function(row)
-        row.text = W.Label(row, "")
-        row.text:SetPoint("LEFT", 4, 0)
-        row.text:SetPoint("RIGHT", row, "RIGHT", -70, 0)
-        row.text:SetWordWrap(false)
-        row.del = W.Button(row, "Remove", 66)
-        row.del:SetPoint("RIGHT", 0, 0)
-    end, function(row, b)
-        local kills = 0
-        for _, c in pairs(db.claims) do if c.b == b.id and c.confirmed then kills = kills + 1 end end
-        row.text:SetText(("%s%s|r %s%s|r%s  %s· by %s · %s left|r%s"):format(C.dim, b.kind == "Player" and "player" or "guild",
-            C.gold, b.target, (b.reward or "") ~= "" and ("  " .. C.good .. b.reward .. "|r") or "", C.dim, tostring(b.by),
-            W.Duration((b.exp or 0) - GetServerTime()), kills > 0 and ("  ·  " .. kills .. " confirmed kill" .. (kills == 1 and "" or "s")) or ""))
-        row.del:SetShown(canCommand())
-        row.del:SetScript("OnClick", function() M:RemoveBounty(b.id) end)
-    end)
-    ui.bountyList:SetEmptyText("No bounties posted. Officers can put a price on a rival guild or player.")
-
-    ui.claimBtn = W.Button(page, "|TInterface\\Icons\\Ability_Rogue_Ambush:16:16|t Claim kill on target", 200, function() M:ClaimKill() end)
-    ui.claimHeader = W.Header(page, "Claims")
-    ui.claimList = W.List(page, 24, function(row)
-        row.text = W.Label(row, "")
-        row.text:SetPoint("LEFT", 4, 0)
-        row.text:SetPoint("RIGHT", row, "RIGHT", -84, 0)
-        row.text:SetWordWrap(false)
-        row.ok = W.Button(row, "Confirm", 80)
-        row.ok:SetPoint("RIGHT", 0, 0)
-    end, function(row, c)
-        local state = c.confirmed and (C.good .. "confirmed by " .. R.Util.ShortName(c.confirmed) .. "|r")
-            or (C.gold .. "needs a witness · " .. W.Duration(CLAIM_SECONDS - (GetServerTime() - (c.t or 0))) .. " left|r")
-        row.text:SetText(("%s killed %s%s|r%s  %s"):format(W.ClassName(c.by), C.white, c.v,
-            c.vg and (C.dim .. " <" .. c.vg .. ">|r") or "", state))
-        local mine = R.Util.ShortName(c.by or "") == R.Util.ShortName(UnitName("player") or "")
-        row.ok:SetShown(not c.confirmed and not mine)
-        row.ok:SetScript("OnClick", function() M:Confirm(c.id) end)
-    end)
-    ui.claimList:SetEmptyText("Kill a bountied enemy, target the body and press Claim. Another RUIN member who saw it confirms.")
-end
-
-local function layoutBounties()
-    local officer = canCommand()
-    ui.bountyCard:SetShown(officer)
-    local top = officer and -66 or 0
-    ui.bountyHeader:ClearAllPoints()
-    ui.bountyHeader:SetPoint("TOPLEFT", 0, top - 2)
-    ui.bountyList.frame:ClearAllPoints()
-    ui.bountyList.frame:SetPoint("TOPLEFT", 0, top - 20)
-    ui.bountyList.frame:SetPoint("RIGHT", ui.bountyPage, "RIGHT", -24, 0)
-    ui.bountyList.frame:SetHeight(officer and 120 or 170)
-    ui.claimBtn:ClearAllPoints()
-    ui.claimBtn:SetPoint("TOPRIGHT", ui.bountyList.frame, "BOTTOMRIGHT", 24, -8)
-    ui.claimHeader:ClearAllPoints()
-    ui.claimHeader:SetPoint("TOPLEFT", ui.bountyList.frame, "BOTTOMLEFT", 0, -12)
-    ui.claimList.frame:ClearAllPoints()
-    ui.claimList.frame:SetPoint("TOPLEFT", ui.claimHeader, "BOTTOMLEFT", 0, -10)
-    ui.claimList.frame:SetPoint("BOTTOMRIGHT", ui.bountyPage, "BOTTOMRIGHT", -24, 0)
-end
-
-local function buildRecord(page)
-    ui.week = "This week"
-    local h = W.Header(page, "War record")
-    h:SetPoint("TOPLEFT", 0, -2)
-    local wk = W.Cycle(page, 110, { "This week", "Last week" }, function() return ui.week end,
-        function(v) ui.week = v; refresh() end)
-    wk:SetPoint("TOPRIGHT", page, "TOPRIGHT", 0, 2)
-    local sub = W.Label(page, C.dim .. ("Captures score %d, confirmed bounties %d. Weeks start Tuesday."):format(POINTS.cap, POINTS.bounty) .. "|r", "GameFontHighlightSmall")
-    sub:SetPoint("TOPLEFT", 0, -20)
-
-    local function rankRow(row)
-        row.rank = W.Label(row, "", "GameFontNormalLarge")
-        row.rank:SetPoint("LEFT", 6, 0)
-        row.rank:SetWidth(26)
-        row.text = W.Label(row, "")
-        row.text:SetPoint("LEFT", 36, 0)
-        row.text:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-        row.text:SetWordWrap(false)
-    end
-    local medals = { "|cffffd100", "|cffc0c0c0", "|cffcd7f32" }
-    local gh = W.Header(page, "Guilds")
-    gh:SetPoint("TOPLEFT", 0, -42)
-    ui.guildBoard = W.List(page, 26, rankRow, function(row, e, i)
-        row.rank:SetText((medals[i] or C.white) .. i .. "|r")
-        row.text:SetText(("%s%s|r   %s%d pts|r   %s%d captures · %d bounties|r"):format(C.white, e.name, C.gold, e.pts, C.dim, e.c, e.b))
-    end)
-    ui.guildBoard:SetEmptyText("No captures or bounties yet this week.")
-    ui.guildBoard.frame:SetPoint("TOPLEFT", 0, -60)
-    ui.guildBoard.frame:SetPoint("RIGHT", page, "RIGHT", -24, 0)
-    ui.guildBoard.frame:SetHeight(110)
-    local ph = W.Header(page, "Top fighters")
-    ph:SetPoint("TOPLEFT", 0, -184)
-    ui.playerBoard = W.List(page, 22, rankRow, function(row, e, i)
-        row.rank:SetText((medals[i] or C.white) .. i .. "|r")
-        row.text:SetText(("%s   %s%d pts|r   %s%d captures · %d bounties|r"):format(W.ClassName(e.name), C.gold, e.pts, C.dim, e.c, e.b))
-    end)
-    ui.playerBoard:SetEmptyText("Take an objective or confirm a bounty to get on the board.")
-    ui.playerBoard.frame:SetPoint("TOPLEFT", 0, -202)
-    ui.playerBoard.frame:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -24, 0)
-end
+ns.RefreshPage = refreshPage
 
 local function buildPage(panel)
     ui.panel = panel
-    ui.tabs = W.SubTabs(panel, { "Objectives", "Bounties", "War record" }, function() refresh() end)
-    buildObjectives(ui.tabs.pages[1])
-    ui.bountyPage = ui.tabs.pages[2]
-    buildBounties(ui.tabs.pages[2])
-    buildRecord(ui.tabs.pages[3])
+    ui.tabs = W.SubTabs(panel, TABS, function() refreshPage() end)
+    ui.sub = {}
+    for name, names in pairs(SUBS) do
+        ui.sub[name] = W.SubTabs(ui.tabs.pages[tabIndex(name)], names, function() refreshPage() end)
+    end
+    ns.Radar.BuildPage(ui.tabs.pages[tabIndex("Radar")])
+    ns.Wanted.Build(ui.sub.Wanted.pages[1])
+    ns.Bounties.Build(ui.sub.Wanted.pages[2])
+    ns.KoS.Build(ui.tabs.pages[tabIndex("Kill on Sight")])
+    ns.Sightings.Build(ui.tabs.pages[tabIndex("Sightings")])
+    if ns.WarRoom then ns.WarRoom.Build(ui.tabs.pages[tabIndex("War Room")]) end
+    ns.Stats.Build(ui.tabs.pages[tabIndex("Record")])
+    ns.Settings.Build(ui.tabs.pages[tabIndex("Settings")])
+    panel:SetScript("OnShow", function() refreshPage() end)
+    ui.tabs:Select(1)
+end
 
-    refresh = function()
-        if not ui.panel:IsVisible() then return end
-        local tab = ui.tabs.selected
-        local items = {}
-        for _, o in pairs(db.objectives) do items[#items + 1] = o end
-        ui.tabs:SetLabel(1, #items > 0 and ("Objectives (" .. #items .. ")") or "Objectives")
-        local waiting = 0
-        for _, c in ipairs(openClaims()) do if not c.confirmed then waiting = waiting + 1 end end
-        ui.tabs:SetLabel(2, waiting > 0 and ("Bounties " .. C.good .. "(" .. waiting .. ")|r") or "Bounties")
-        if tab == 1 then
-            local officer = canCommand()
-            ui.officer:SetShown(officer)
-            ui.list.frame:ClearAllPoints()
-            ui.list.frame:SetPoint("TOPLEFT", 0, officer and -70 or -30)
-            ui.list.frame:SetPoint("BOTTOMRIGHT", ui.tabs.pages[1], "BOTTOMRIGHT", -24, 22)
-            table.sort(items, function(a, b) return (a.t or 0) > (b.t or 0) end)
-            ui.list:SetItems(items)
-            ui.foot:SetText(C.dim .. ("A capture needs %d RUIN members inside the circle for %ds. Objectives expire after %d hours."):format(
-                db.quorum, CAPTURE_SECONDS, OBJECTIVE_HOURS) .. "|r")
-        elseif tab == 2 then
-            layoutBounties()
-            ui.bountyList:SetItems(activeBounties())
-            ui.claimList:SetItems(openClaims())
-        elseif tab == 3 then
-            local key = weekKey() - (ui.week == "Last week" and 1 or 0)
-            local guilds, players = leaderboard(key)
-            ui.guildBoard:SetItems(guilds)
-            local top = {}
-            for i = 1, math.min(25, #players) do top[i] = players[i] end
-            ui.playerBoard:SetItems(top)
+-- "Radar", "Wanted", "Most Wanted", "Bounties", "Kill on Sight", "Sightings", "War Room", "Record", "Settings"
+function WF:SelectSubTab(name)
+    if not ui.tabs then return end
+    local i = tabIndex(name)
+    if i then return ui.tabs:Select(i) end
+    for top, names in pairs(SUBS) do
+        for j, n in ipairs(names) do
+            if n == name then ui.tabs:Select(tabIndex(top)); ui.sub[top]:Select(j); return end
         end
     end
-    panel:SetScript("OnShow", function() refresh() end)
-    ui.tabs:Select(1)
+end
+
+function WF:Open(sub)
+    self:OpenTab()
+    if sub then self:SelectSubTab(sub) end
+end
+
+function WF:SetPractice(on)
+    ns.db.practice = on and true or false
+    if not ns.db.practice then
+        -- practice items go when practice ends
+        for _, t in ipairs({ ns.db.bounties, ns.db.claims, ns.db.kos.list }) do
+            for id, e in pairs(t) do if type(e) == "table" and e.practice then t[id] = nil end end
+        end
+        ns.Marks.RefreshAll()
+    end
+    self:Print("Practice mode " .. (ns.db.practice and "on: what you post stays on your screen." or "off."))
+    refreshPage()
+end
+
+---------------------------------------------------------------------------
+-- Settings page
+---------------------------------------------------------------------------
+local Settings = {}
+ns.Settings = Settings
+local ALERT_CHOICES = { "Every enemy", "Kill on Sight and wanted", "Off" }
+local ALERT_KEY = { ["Every enemy"] = "all", ["Kill on Sight and wanted"] = "kos", ["Off"] = "off" }
+local ALERT_LABEL = { all = "Every enemy", kos = "Kill on Sight and wanted", off = "Off" }
+
+function Settings.Build(page)
+    local db = ns.db
+    local y = 0
+    local function header(text)
+        local h = W.Header(page, text)
+        h:SetPoint("TOPLEFT", 0, y)
+        y = y - 22
+    end
+    local function check(text, get, set, tip)
+        local c = W.Check(page, text, get, function(v) set(v); refreshPage() end)
+        c:SetPoint("TOPLEFT", 4, y)
+        c.tip = tip
+        y = y - 24
+        return c
+    end
+    header("Radar")
+    check("Radar on", function() return db.radar.on end, function(v) ns.Radar.SetOn(v) end,
+        "Watch for enemy players you can see (their nameplates, your target and mouseover).")
+    check("Enemy nameplates as far as the game allows", function() return db.radar.plates end, function(v) db.radar.plates = v; ns.Radar.ApplyPlates() end,
+        "Turns on enemy nameplates and shows them as far out as the game lets them be seen, up to 60 yards. The radar sees only enemies with a nameplate.")
+    check("Radar window when enemies are near", function() return db.radar.window end, function(v) db.radar.window = v; ns.Radar.RefreshWindow() end)
+    local alerts = W.Dropdown(page, 250, ALERT_CHOICES, function() return ALERT_LABEL[db.radar.alerts] or "Kill on Sight and wanted" end,
+        function(v) db.radar.alerts = ALERT_KEY[v] or "kos" end, "Alert me for: ")
+    alerts:SetPoint("TOPLEFT", 4, y); y = y - 30
+    check("Stealth alerts", function() return db.radar.stealth end, function(v) db.radar.stealth = v end,
+        "Warns when an enemy near you goes into stealth (Stealth, Prowl, Vanish, Shadowmeld).")
+    check("Mark enemy healers", function() return db.radar.healers end, function(v) db.radar.healers = v; ns.Marks.RefreshAll() end,
+        "Enemy players seen healing are marked on their nameplate, and the org learns who they are.")
+    check("Radar sounds", function() return db.radar.sound end, function(v) db.radar.sound = v end)
+    header("Kill announcer")
+    check("Announce my sprees and multikills", function() return db.announce.on end, function(v) db.announce.on = v end,
+        "Killing Spree, Rampage, Dominating, Unstoppable, Godlike; Double Kill, Triple Kill and more, big on your screen.")
+    check("With the game's sounds", function() return db.announce.sound end, function(v) db.announce.sound = v end)
+    check("Tell me about the org's sprees", function() return db.announce.org end, function(v) db.announce.org = v end,
+        "When a RUIN member goes on a spree, a line in your chat.")
+    header("Sharing")
+    check("Share Kill on Sight sightings with the org", function() return db.kos.share end, function(v) db.kos.share = v end,
+        "When you see someone on Kill on Sight, every RUIN member hears where.")
+    check("Map pins for enemy sightings", function() return db.sightings.pins end, function(v) db.sightings.pins = v; ns.Sightings.RefreshPins() end)
+    check("Practice mode", function() return db.practice end, function(v) WF:SetPractice(v) end,
+        "Post bounties, Kill on Sight entries and sightings that stay on your own screen.")
+end
+function Settings.Refresh() end
+
+---------------------------------------------------------------------------
+-- Catching up: someone connected
+---------------------------------------------------------------------------
+local function onAsk()
+    ns.Wanted.Share()
+    ns.Bounties.Share()
+    ns.KoS.Share()
+    ns.Radar.ShareHealers()
 end
 
 ---------------------------------------------------------------------------
 -- Setup
 ---------------------------------------------------------------------------
--- Officers answer a newcomer with bounties and this week's record too.
-local function shareWithNewcomer()
-    if not R:IsOfficer() then return end
-    C_Timer.After(3 + math.random() * 8, function()
-        for _, b in ipairs(activeBounties()) do
-            if not b.practice then M:Send("BOUNTY", b, "ORG", nil, R.PRIORITY.BULK) end
-        end
-        local key = weekKey()
-        local rec = db.record[key]
-        if rec and next(rec.guilds) then
-            M:Send("RECORD", { k = key, g = rec.guilds, p = rec.players }, "ORG", nil, R.PRIORITY.BULK)
-        end
-    end)
-end
-
-function M:OnEnable()
-    if type(RUIN_WarfrontDB) ~= "table" then RUIN_WarfrontDB = {} end
-    db = RUIN_WarfrontDB
-    for k, v in pairs(DEFAULTS) do if db[k] == nil then db[k] = v end end
-
-    self:Listen("OBJ", "OnObjective")
-    self:Listen("DEL", "OnDelete")
-    self:Listen("HERE", "OnHere")
-    self:Listen("CAP", "OnCapture")
-    self:Listen("CTA", "OnCallToArms")
-    self:Listen("ASK", function(mod, d, sender) mod:OnAsk(d, sender); shareWithNewcomer() end)
-    self:Listen("BOUNTY", "OnBounty")
-    self:Listen("BDEL", "OnBountyDelete")
-    self:Listen("CLAIM", "OnClaim")
-    self:Listen("CONFIRM", "OnConfirm")
-    self:Listen("RECORD", "OnRecord")
+function WF:OnEnable()
+    loadDB()
+    self:Listen("ASK", onAsk)
+    -- RUIN Muster asks when someone connects; with Muster installed that one
+    -- question does for both (less traffic at login), and older Musters ask too
+    self:ListenRaw("Muster:ASK", onAsk)
     self:AddTab("Warfront", buildPage)
-    R:Subscribe("Intel:SPOT", onIntelSpot)
-
+    ns.Marks.Init()
+    ns.Stats.Init()
+    ns.Announcer.Init()
+    ns.Wanted.Init()
+    ns.Bounties.Init()
+    ns.KoS.Init()
+    ns.Sightings.Init()
+    ns.Radar.Init()
+    if ns.WarRoom then ns.WarRoom.Init() end
+    self.WantedList = ns.Wanted          -- for RUIN Core's weekly recap
     R:Subscribe("CHANNELS_CHANGED", function()
-        C_Timer.After(4, function() if R:IsConnected() then self:Send("ASK", {}, "ORG") end end)
+        C_Timer.After(7, function()
+            if R:IsConnected() and not R:GetModule("Muster") then self:Send("ASK", {}, "ORG") end
+        end)
     end)
-    C_Timer.NewTicker(REPORT_EVERY, tick)
-    updateHUD()
-    updatePins()
+    C_Timer.NewTicker(30, function() refreshPage() end)
 end
 
-function RUIN_Warfront_CallToArms() M:CallToArms() end
-function RUIN_Warfront_Open() M:OpenTab() end
+---------------------------------------------------------------------------
+-- Key bindings and /wf
+---------------------------------------------------------------------------
+function RUIN_Warfront_Open() WF:Open() end
+function RUIN_Warfront_Radar() ns.Radar.ToggleWindow() end
+function RUIN_Warfront_Claim() ns.Bounties.ClaimKill() end
+function RUIN_Warfront_KoSTarget() ns.KoS.AddTarget() end
+function RUIN_Warfront_ReportEnemy() ns.Sightings.Report("enemy", "") end
+function RUIN_Warfront_UnderAttack() ns.Sightings.Report("attack", "") end
 BINDING_HEADER_RUIN_WARFRONT = "RUIN Warfront"
-BINDING_NAME_RUIN_WARFRONT_CTA = "Warfront: Call to Arms"
 BINDING_NAME_RUIN_WARFRONT_OPEN = "Open Warfront"
+BINDING_NAME_RUIN_WARFRONT_RADAR = "Show or hide the radar"
+BINDING_NAME_RUIN_WARFRONT_KOS = "Kill on Sight: add your target"
+BINDING_NAME_RUIN_WARFRONT_CLAIM = "Claim bounty kill on target"
+BINDING_NAME_RUIN_WARFRONT_ENEMY = "Report enemy group here"
+BINDING_NAME_RUIN_WARFRONT_ATTACK = "I'm under attack"
 
-SLASH_RUINWARFRONT1 = "/wf"
-SLASH_RUINWARFRONT2 = "/warfront"
--- /wf mark <name> | help | hud | pins | practice | quorum <n>
--- /wf bounty guild|player <name> [reward] | claim | confirm
-SlashCmdList.RUINWARFRONT = function(msg)
-    local cmd, rest = (msg or ""):match("^(%S*)%s*(.*)$")
-    cmd = cmd:lower()
-    if cmd == "mark" then
-        M:Mark(rest)
-    elseif cmd == "help" or cmd == "cta" then
-        M:CallToArms()
-    elseif cmd == "hud" then
-        db.hud = not db.hud
-        updateHUD()
-    elseif cmd == "pins" then
-        db.pins = not db.pins
-        updatePins()
-        M:Print("Map pins " .. (db.pins and "on." or "off."))
-    elseif cmd == "practice" then
-        M:SetPractice(not db.practice)
-    elseif cmd == "quorum" and tonumber(rest) then
-        db.quorum = math.max(1, math.floor(tonumber(rest)))
-        M:Print("Capture quorum set to " .. db.quorum .. " (use 1 to test alone).")
+local HELP = {
+    "|cffd4a017RUIN Warfront|r",
+    "  /wf - open Warfront",
+    "  /wf radar - show or hide the radar window  (/wf radar on|off, /wf radar plates)",
+    "  /wf kos [name] - Kill on Sight: your target, or a player by name  (/wf kos guild <guild>, /wf kos remove <name>)",
+    "  /wf healer [name] - mark your target (or a player) as an enemy healer",
+    "  /wf bounty guild|player <name> (reward), /wf claim, /wf confirm",
+    "  /wf spot enemy|attack [detail] - report what you see",
+    "  /wf stats - your record and achievements;  /wf announce - the kill announcer on or off",
+    "  /wf practice - practice mode on or off",
+}
+
+local function slash(input)
+    input = input or ""
+    local cmd, rest = input:match("^%s*(%S*)%s*(.-)%s*$")
+    cmd = (cmd or ""):lower()
+    if cmd == "" then
+        WF:Open()
+    elseif cmd == "radar" then
+        local a = rest:lower()
+        if a == "on" or a == "off" then ns.Radar.SetOn(a == "on")
+        elseif a == "plates" then ns.db.radar.plates = not ns.db.radar.plates; ns.Radar.ApplyPlates()
+            WF:Print("Enemy nameplates as far as the game allows: " .. (ns.db.radar.plates and "on" or "left as they were"))
+        else ns.Radar.ToggleWindow() end
+    elseif cmd == "kos" then
+        local sub, arg = rest:match("^(%S*)%s*(.-)$")
+        sub = (sub or ""):lower()
+        if sub == "guild" then ns.KoS.Add(arg, "G")
+        elseif sub == "remove" or sub == "del" then ns.KoS.RemoveByName(arg)
+        elseif rest == "" then ns.KoS.AddTarget()
+        else ns.KoS.Add(rest, "P") end
+    elseif cmd == "healer" then
+        ns.Radar.MarkHealer(rest ~= "" and rest or nil)
     elseif cmd == "bounty" then
-        local kind, name = rest:match("^(%S+)%s+(.+)$")
+        local kind, target = rest:match("^(%S+)%s+(.+)$")
         kind = kind and kind:lower()
-        if kind ~= "guild" and kind ~= "player" then
-            return M:Print("Usage: /wf bounty guild <name> or /wf bounty player <name>")
-        end
-        local target, reward = name:match("^(.-)%s+%((.+)%)%s*$")
-        M:PostBounty(target or name, kind == "player" and "Player" or "Guild", reward)
+        if kind ~= "guild" and kind ~= "player" then return WF:Print("Usage: /wf bounty guild|player <name> (reward)") end
+        local name, reward = target:match("^(.-)%s*%((.-)%)%s*$")
+        ns.Bounties.Post(name or target, kind == "player" and "Player" or "Guild", reward)
     elseif cmd == "claim" then
-        M:ClaimKill()
+        ns.Bounties.ClaimKill()
     elseif cmd == "confirm" then
-        M:Confirm()
+        ns.Bounties.Confirm()
+    elseif cmd == "spot" then
+        ns.Sightings.Slash(rest)
+    elseif cmd == "stats" or cmd == "record" then
+        WF:Open("Record")
+    elseif cmd == "wanted" then
+        WF:Open("Most Wanted")
+    elseif cmd == "war" or cmd == "warroom" then
+        WF:Open("War Room")
+    elseif cmd == "announce" then
+        ns.db.announce.on = not ns.db.announce.on
+        WF:Print("Kill announcer " .. (ns.db.announce.on and "on." or "off."))
+    elseif cmd == "practice" then
+        WF:SetPractice(not ns.db.practice)
     else
-        M:OpenTab()
+        for _, l in ipairs(HELP) do WF:Print(l) end
     end
 end
+ns.Slash = slash
+SLASH_RUINWARFRONT1 = "/wf"
+SLASH_RUINWARFRONT2 = "/warfront"
+SlashCmdList.RUINWARFRONT = slash

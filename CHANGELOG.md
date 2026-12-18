@@ -2,9 +2,19 @@
 
 Versioning: the third number counts the meaningful changes made since the second number last went up.
 
-## Unreleased
+## 0.3.3
 
-(nothing yet)
+**RUIN Warfront is back**, as RUIN's home for world PvP.
+
+1. **Moved from RUIN Muster:** Most Wanted (with Slayers and Recent), bounties with claims and witnesses, enemy-group and under-attack sightings, and the War Room. Your Most Wanted history, bounties, claims and sighting settings come over from Muster the first time Warfront loads. Members still on an older Muster are heard as before.
+2. **Radar:** enemy players you can see, as far as the game shows nameplates, up to 60 yards, in a movable window, closest first. Alerts for every enemy, or only Kill on Sight, Most Wanted and bountied ones.
+3. **Stealth alerts** when an enemy near you goes into stealth.
+4. **Enemy healers** seen healing are marked on their nameplate and shared with the org; `/wf healer` marks one by hand.
+5. **Kill on Sight:** shared lists of enemy players and guilds, org-wide or guild-only, with a skull over their nameplate; seeing one tells the org where.
+6. **Record:** kills, deaths, streaks, best multikill, each rival's score against you, and over 45 achievements.
+7. **Kill announcer:** sprees and multikills big on your screen with the game's own sounds, and the org's sprees in your chat.
+8. Marks over enemy nameplates and beside their portrait (Kill on Sight, Most Wanted, bounty, healer), with your record against them in their tooltip.
+9. Retired features (objectives, captures, Call to Arms, the war record) are gone; their saved data is set aside.
 
 ## 0.3.2 — 2026-10-18
 
