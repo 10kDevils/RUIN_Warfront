@@ -8,8 +8,6 @@
 --   * Most Wanted (Wanted.lua) and bounties (Bounties.lua), moved here from
 --     RUIN Muster, and enemy sightings (Sightings.lua): "Enemy group" and
 --     "Under attack" reports with map pins, which contest Muster's rally points.
---   * The War Room (WarRoom.lua): squads, leaders, objectives and after-action
---     reports on RUIN Muster's events.
 --   * Your record (Stats.lua): kills, deaths, streaks, rivals and achievements,
 --     and the kill announcer (Announcer.lua): sprees and multikills on screen
 --     with the game's own sounds, and the org's sprees in your chat.
@@ -197,8 +195,8 @@ end
 ---------------------------------------------------------------------------
 -- The Warfront tab
 ---------------------------------------------------------------------------
-local TABS = { "Radar", "Wanted", "Kill on Sight", "Sightings", "War Room", "Record", "Settings" }
-local SUBS = { Wanted = { "Most Wanted", "Bounties" } }
+local TABS = { "Radar", "Wanted", "Kill on Sight", "Sightings", "Record", "Settings" }
+local SUBS = { Wanted = { "Most Wanted", "Slayers", "Recent", "Bounties" } }
 local ui = {}
 ns.UI = ui
 local function tabIndex(name) for i, n in ipairs(TABS) do if n == name then return i end end end
@@ -208,15 +206,14 @@ local function refreshPage()
     local name = TABS[ui.tabs.selected or 1]
     if name == "Radar" then ns.Radar.RefreshPage()
     elseif name == "Wanted" then
-        if (ui.sub.Wanted.selected or 1) == 1 then ns.Wanted.Refresh() else ns.Bounties.Refresh() end
+        if (ui.sub.Wanted.selected or 1) == 4 then ns.Bounties.Refresh() else ns.Wanted.Refresh() end
     elseif name == "Kill on Sight" then ns.KoS.Refresh()
     elseif name == "Sightings" then ns.Sightings.Refresh()
-    elseif name == "War Room" then if ns.WarRoom then ns.WarRoom.Refresh() end
     elseif name == "Record" then ns.Stats.Refresh()
     elseif name == "Settings" then ns.Settings.Refresh() end
     local nw, nb = ns.Wanted.Count(), #ns.Bounties.Active()
     ui.sub.Wanted:SetLabel(1, nw > 0 and ("Most Wanted (" .. nw .. ")") or "Most Wanted")
-    ui.sub.Wanted:SetLabel(2, nb > 0 and ("Bounties (" .. nb .. ")") or "Bounties")
+    ui.sub.Wanted:SetLabel(4, nb > 0 and ("Bounties (" .. nb .. ")") or "Bounties")
     ui.tabs:SetLabel(tabIndex("Wanted"), (nw + nb) > 0 and ("Wanted (" .. (nw + nb) .. ")") or "Wanted")
     local ns_ = #ns.Sightings.Active()
     ui.tabs:SetLabel(tabIndex("Sightings"), ns_ > 0 and ("Sightings (" .. ns_ .. ")") or "Sightings")
@@ -233,18 +230,19 @@ local function buildPage(panel)
         ui.sub[name] = W.SubTabs(ui.tabs.pages[tabIndex(name)], names, function() refreshPage() end)
     end
     ns.Radar.BuildPage(ui.tabs.pages[tabIndex("Radar")])
-    ns.Wanted.Build(ui.sub.Wanted.pages[1])
-    ns.Bounties.Build(ui.sub.Wanted.pages[2])
+    ns.Wanted.Build(ui.sub.Wanted.pages[1], "Most Wanted")
+    ns.Wanted.Build(ui.sub.Wanted.pages[2], "Slayers")
+    ns.Wanted.Build(ui.sub.Wanted.pages[3], "Recent")
+    ns.Bounties.Build(ui.sub.Wanted.pages[4])
     ns.KoS.Build(ui.tabs.pages[tabIndex("Kill on Sight")])
     ns.Sightings.Build(ui.tabs.pages[tabIndex("Sightings")])
-    if ns.WarRoom then ns.WarRoom.Build(ui.tabs.pages[tabIndex("War Room")]) end
     ns.Stats.Build(ui.tabs.pages[tabIndex("Record")])
     ns.Settings.Build(ui.tabs.pages[tabIndex("Settings")])
     panel:SetScript("OnShow", function() refreshPage() end)
     ui.tabs:Select(1)
 end
 
--- "Radar", "Wanted", "Most Wanted", "Bounties", "Kill on Sight", "Sightings", "War Room", "Record", "Settings"
+-- "Radar", "Wanted", "Most Wanted", "Slayers", "Recent", "Bounties", "Kill on Sight", "Sightings", "Record", "Settings"
 function WF:SelectSubTab(name)
     if not ui.tabs then return end
     local i = tabIndex(name)
@@ -355,7 +353,6 @@ function WF:OnEnable()
     ns.KoS.Init()
     ns.Sightings.Init()
     ns.Radar.Init()
-    if ns.WarRoom then ns.WarRoom.Init() end
     self.WantedList = ns.Wanted          -- for RUIN Core's weekly recap
     R:Subscribe("CHANNELS_CHANGED", function()
         C_Timer.After(7, function()
@@ -431,8 +428,6 @@ local function slash(input)
         WF:Open("Record")
     elseif cmd == "wanted" then
         WF:Open("Most Wanted")
-    elseif cmd == "war" or cmd == "warroom" then
-        WF:Open("War Room")
     elseif cmd == "announce" then
         ns.db.announce.on = not ns.db.announce.on
         WF:Print("Kill announcer " .. (ns.db.announce.on and "on." or "off."))

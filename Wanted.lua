@@ -400,19 +400,25 @@ function Wanted.Share()
 end
 
 ---------------------------------------------------------------------------
--- The Most Wanted tab
+-- The Most Wanted, Slayers and Recent tabs (Wanted > ...)
 ---------------------------------------------------------------------------
-function Wanted.Build(page)
-    ui.page = page
-    ui.viewBtn = W.Dropdown(page, 170, { "Most Wanted", "Slayers", "Recent" }, function() return ui.view end,
-        function(v) ui.view = v; Wanted.Refresh() end, "Show: ")
-    ui.viewBtn:SetPoint("TOPLEFT", 0, 0)
-    ui.info = W.Label(page, "", "GameFontHighlightSmall")
-    ui.info:SetPoint("LEFT", ui.viewBtn, "RIGHT", 10, 0)
-    ui.info:SetWidth(560)
-    ui.info:SetJustifyH("LEFT")
-    ui.info:SetWordWrap(false)
-    ui.list = W.List(page, 22, function(row)
+local INFO = {
+    ["Most Wanted"] = { "Enemy players who killed RUIN members this week, most kills first. Built automatically.", "Nobody has killed a RUIN member this week." },
+    Slayers = { "RUIN members' kills of enemy players this week (honorable kills).", "No kills recorded yet." },
+    Recent = { "The latest deaths and kills across the org.", "Nothing yet." },
+}
+local views = {}            -- view name -> { page, info, list }
+
+function Wanted.Build(page, view)
+    view = view or "Most Wanted"
+    local v = { page = page }
+    views[view] = v
+    v.info = W.Label(page, C.dim .. INFO[view][1] .. "|r", "GameFontHighlightSmall")
+    v.info:SetPoint("TOPLEFT", 2, -4)
+    v.info:SetPoint("RIGHT", page, "RIGHT", -4, 0)
+    v.info:SetJustifyH("LEFT")
+    v.info:SetWordWrap(false)
+    v.list = W.List(page, 22, function(row)
         row.a = W.Label(row, "")
         row.a:SetPoint("LEFT", 6, 0); row.a:SetWordWrap(false)
         row.b = W.Label(row, "", "GameFontHighlightSmall")
@@ -452,28 +458,26 @@ function Wanted.Build(page)
             row.b:SetText(C.dim .. (d.z ~= "" and (d.z .. "  ·  ") or "") .. W.Ago(math.max(60, now() - d.t)) .. "|r")
         end
     end)
-    ui.list.frame:SetPoint("TOPLEFT", 0, -32)
-    ui.list.frame:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -24, 0)
+    v.list:SetEmptyText(INFO[view][2])
+    v.list.frame:SetPoint("TOPLEFT", 0, -24)
+    v.list.frame:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", -24, 0)
     page:SetScript("OnShow", Wanted.Refresh)
 end
 
 function Wanted.Refresh()
-    if not (ui.page and ui.page:IsVisible()) then return end
-    local items = {}
-    if ui.view == "Slayers" then
-        for i, r in ipairs(Wanted.Slayers()) do items[#items + 1] = { sl = r, i = i } end
-        ui.info:SetText(C.dim .. "RUIN members' kills of enemy players (honorable kills).|r")
-        ui.list:SetEmptyText("No kills recorded yet.")
-    elseif ui.view == "Recent" then
-        items = Wanted.Feed()
-        ui.info:SetText(C.dim .. "The latest deaths and kills the org's RUIN saw.|r")
-        ui.list:SetEmptyText("Nothing yet.")
-    else
-        for i, r in ipairs(Wanted.MostWanted(false)) do items[#items + 1] = { mw = r, i = i } end
-        ui.info:SetText(C.dim .. "Enemy players who killed RUIN members this week, most kills first. Built automatically.|r")
-        ui.list:SetEmptyText("Nobody has killed a RUIN member this week.")
+    for view, v in pairs(views) do
+        if v.page:IsVisible() then
+            local items = {}
+            if view == "Slayers" then
+                for i, r in ipairs(Wanted.Slayers()) do items[#items + 1] = { sl = r, i = i } end
+            elseif view == "Recent" then
+                items = Wanted.Feed()
+            else
+                for i, r in ipairs(Wanted.MostWanted(false)) do items[#items + 1] = { mw = r, i = i } end
+            end
+            v.list:SetItems(items)
+        end
     end
-    ui.list:SetItems(items)
 end
 
 function Wanted.Count() return #Wanted.MostWanted(false) end

@@ -6,7 +6,7 @@ Versioning: the third number counts the meaningful changes made since the second
 
 **RUIN Warfront is back**, as RUIN's home for world PvP.
 
-1. **Moved from RUIN Muster:** Most Wanted (with Slayers and Recent), bounties with claims and witnesses, enemy-group and under-attack sightings, and the War Room. Your Most Wanted history, bounties, claims and sighting settings come over from Muster the first time Warfront loads. Members still on an older Muster are heard as before.
+1. **Moved from RUIN Muster:** Most Wanted, bounties with claims and witnesses, and enemy-group and under-attack sightings. Wanted has four tabs: Most Wanted, Slayers, Recent and Bounties. Your Most Wanted history, bounties, claims and sighting settings come over from Muster the first time Warfront loads. Members still on an older Muster are heard as before.
 2. **Radar:** enemy players you can see, as far as the game shows nameplates, up to 60 yards, in a movable window, closest first. Alerts for every enemy, or only Kill on Sight, Most Wanted and bountied ones.
 3. **Stealth alerts** when an enemy near you goes into stealth.
 4. **Enemy healers** seen healing are marked on their nameplate and shared with the org; `/wf healer` marks one by hand.
