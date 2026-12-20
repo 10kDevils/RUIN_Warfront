@@ -6,7 +6,7 @@
 ## Dependencies: RUIN_Core
 ## OptionalDeps: RUIN_Muster
 ## SavedVariables: RUIN_WarfrontDB
-## IconTexture: Interface\Icons\INV_BannerPVP_01
+## IconTexture: Interface\AddOns\RUIN_Core\Media\BadgeWarfront
 ## X-Category: Guild
 ## Category: RUIN Gaming Companion App
 
