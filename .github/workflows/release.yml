@@ -16,7 +16,7 @@ on:
 permissions:
   contents: write
 env:
-  CF_PROJECT: ""          # RUIN Warfront's CurseForge project id, once it has one
+  CF_PROJECT: "1891002"
   CF_GAME_VERSION: "1.60.1"
 jobs:
   release:
