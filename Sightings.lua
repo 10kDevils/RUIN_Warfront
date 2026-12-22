@@ -32,6 +32,7 @@ local EXPIRE = 30 * 60
 local REPORT_COOLDOWN = 10
 local ATTACK_COOLDOWN = 60
 local PIN_OWNER = "Warfront"
+local KOS_SAME = 180             -- the same Kill on Sight player seen again within this long is the same sighting
 
 local M
 local feed = {}         -- newest first
@@ -59,6 +60,13 @@ local function pinFor(e)
 end
 
 function Sightings.RefreshPins()
+    -- what has expired leaves the list, and the map
+    for i = #feed, 1, -1 do
+        if GetServerTime() - feed[i].t > EXPIRE then
+            R.Map:RemovePin(PIN_OWNER, spotId(feed[i]))
+            table.remove(feed, i)
+        end
+    end
     if not db().pins then R.Map:ClearPins(PIN_OWNER); return end
     for _, e in ipairs(feed) do pinFor(e) end
 end
@@ -93,10 +101,23 @@ function Sightings.Add(d, sender, mine)
     if type(d.m) == "number" and tonumber(d.px) and tonumber(d.py) then
         e.map, e.x, e.y = d.m, tonumber(d.px) / 10000, tonumber(d.py) / 10000
     end
+    -- a Kill on Sight player in a busy zone is seen by several members at
+    -- once: one alert and one entry, which moves to where they were seen last
+    local again = false
+    if e.kind == "kos" and e.name then
+        for i = #feed, 1, -1 do
+            local o = feed[i]
+            if o.kind == "kos" and o.name and U.key(o.name) == U.key(e.name) and math.abs(e.t - o.t) < KOS_SAME then
+                again = true
+                R.Map:RemovePin(PIN_OWNER, spotId(o))
+                table.remove(feed, i)
+            end
+        end
+    end
     table.insert(feed, 1, e)
-    while #feed > 100 do table.remove(feed) end
+    while #feed > 100 do R.Map:RemovePin(PIN_OWNER, spotId(table.remove(feed))) end
     pinFor(e)
-    if not mine and db().alerts[d.k] ~= false then
+    if not mine and not again and db().alerts[d.k] ~= false then
         local extra = (e.text ~= "") and (": " .. e.text) or ""
         if d.k == "attack" then
             M:Toast(("%sUNDER ATTACK:|r %s at %s%s"):format(k.color, W.ClassName(sender), d.w, extra), { sound = true })

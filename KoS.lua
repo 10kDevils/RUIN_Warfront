@@ -34,10 +34,11 @@ local function norm(kind, n)
     return n:lower()
 end
 
+local index, indexAt, indexOf          -- KoS.Match
 function KoS.Active()
     local out, now = {}, GetServerTime()
     for id, e in pairs(list()) do
-        if now - (e.t or 0) > KEEP then list()[id] = nil
+        if now - (e.t or 0) > KEEP then list()[id] = nil; index = nil
         elseif not e.del then out[#out + 1] = e end
     end
     table.sort(out, function(a, b) return (a.t or 0) > (b.t or 0) end)
@@ -45,17 +46,19 @@ function KoS.Active()
 end
 function KoS.Count() return #KoS.Active() end
 
--- The entry for a player you can see (their own, or their guild's).
+-- The entry for a player you can see (their own, or their guild's). Asked for
+-- every enemy in view every few seconds, so the names are kept in an index
+-- that's made again when the list changes (and every 30 seconds).
+function KoS.Forget() index = nil end
 function KoS.Match(name, guild)
-    local pn, gn = name and norm("P", name), guild and norm("G", guild)
-    local byGuild
-    for _, e in pairs(list()) do
-        if not e.del then
-            if e.kind == "P" and pn and norm("P", e.n) == pn then return e end
-            if e.kind == "G" and gn and norm("G", e.n) == gn then byGuild = e end
+    if not index or indexOf ~= list() or GetTime() - indexAt > 30 then
+        index, indexAt, indexOf = { P = {}, G = {} }, GetTime(), list()
+        for _, e in pairs(indexOf) do
+            local by = index[e.kind]
+            if by and not e.del then by[norm(e.kind, e.n)] = e end
         end
     end
-    return byGuild
+    return (name and index.P[norm("P", name)]) or (guild and index.G[norm("G", guild)]) or nil
 end
 
 local function countBy(name)
@@ -80,6 +83,7 @@ function KoS.Add(name, kind, why, guildOnly)
                 by = me.name, gu = me.guild, t = GetServerTime(), g = guildOnly and 1 or nil }
     if U.practicing() then e.practice = true end
     list()[e.id] = e
+    index = nil
     if not e.practice then M:Send("KOS", e, U.scope(guildOnly), nil, R.PRIORITY.NORMAL) end
     M:Toast(("Kill on Sight: %s%s|r%s%s"):format(C.bad, kind == "G" and ("<" .. name .. ">") or name,
         e.why ~= "" and (" (" .. e.why .. ")") or "", guildOnly and (C.dim .. "  · your guild only|r") or ""))
@@ -98,6 +102,7 @@ end
 function KoS.Remove(id)
     local e = list()[id]
     if not canRemove(e) then return M:Print("Only whoever added it, or an officer, can take it off Kill on Sight.") end
+    index = nil
     if e.practice then list()[id] = nil
     else
         local gone = { id = e.id, kind = e.kind, n = e.n, by = e.by, gu = e.gu, t = GetServerTime(), del = true, g = e.g }
@@ -122,7 +127,7 @@ local sharePending, lastRelay = false, -999
 -- From the network: an entry, or its removal. An entry stays its adder's; a
 -- removal comes from its adder or a moderator. The newest change wins.
 local function onKos(_, d, sender, scope)
-    if type(d) ~= "table" or type(d.id) ~= "string" or type(d.n) ~= "string" or (d.kind ~= "P" and d.kind ~= "G") then return end
+    if type(d) ~= "table" or type(d.id) ~= "string" or #d.id > 32 or type(d.n) ~= "string" or (d.kind ~= "P" and d.kind ~= "G") then return end
     -- passed on (r) only counts from an officer: anyone else's is their own
     local relayed = d.r and U.moderator(sender) or false
     if relayed then lastRelay = GetTime() end
@@ -138,11 +143,12 @@ local function onKos(_, d, sender, scope)
         if not cur and countBy(adder) >= MAX_EACH then return end
     end
     if cur and (cur.t or 0) >= t then return end
-    local e = { id = d.id:sub(1, 32), kind = d.kind, n = d.n:gsub("|", ""):sub(1, 48),
+    local e = { id = d.id, kind = d.kind, n = d.n:gsub("|", ""):sub(1, 48),
                 why = type(d.why) == "string" and d.why:gsub("|", "/"):sub(1, 80) or "",
                 by = adder:sub(1, 48), gu = type(d.gu) == "string" and d.gu:sub(1, 48) or nil, t = t,
                 g = d.g and 1 or nil, del = d.del and true or nil, seen = cur and cur.seen or nil }
     list()[e.id] = e
+    index = nil
     if not cur and not e.del and not relayed and GetServerTime() - t < 600 then
         M:Toast(("Kill on Sight: %s%s|r%s, added by %s"):format(C.bad, e.kind == "G" and ("<" .. e.n .. ">") or e.n,
             e.why ~= "" and (" (" .. e.why .. ")") or "", W.ClassName(adder)))
@@ -162,6 +168,12 @@ end
 local function copyOf(e, relayed)
     return { id = e.id, kind = e.kind, n = e.n, why = e.why, by = e.by, gu = e.gu, t = e.t, g = e.g, del = e.del, r = relayed and 1 or nil }
 end
+local function newestFirst()
+    local out = {}
+    for _, e in pairs(list()) do out[#out + 1] = e end
+    table.sort(out, function(a, b) return (a.t or 0) > (b.t or 0) end)
+    return out
+end
 function KoS.Share()
     if sharePending then return end
     sharePending = true
@@ -169,7 +181,7 @@ function KoS.Share()
     local me = R:GetPlayer()
     C_Timer.After(2 + math.random() * 4, function()
         local n = 0
-        for _, e in pairs(list()) do
+        for _, e in ipairs(newestFirst()) do
             if not e.practice and n < MAX_EACH and U.same(e.by, me.name) then
                 M:Send("KOS", copyOf(e), U.scope(e.g), nil, R.PRIORITY.BULK)
                 n = n + 1
@@ -180,7 +192,7 @@ function KoS.Share()
         sharePending = false
         if lastRelay >= asked or not U.amModerator() then return end
         local n = 0
-        for _, e in pairs(list()) do
+        for _, e in ipairs(newestFirst()) do
             if not e.practice and n < 300 and not U.same(e.by, me.name) and (not e.g or e.gu == me.guild) then
                 M:Send("KOS", copyOf(e, true), U.scope(e.g), nil, R.PRIORITY.BULK)
                 n = n + 1

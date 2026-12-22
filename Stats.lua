@@ -22,6 +22,7 @@ local ui = {}
 local session = { kills = 0, deaths = 0, start = 0 }
 local multi = { n = 0, last = -999 }
 local lastDeath = -999
+Stats.UNNAMED = "an enemy player"     -- a kill the game counted without saying who
 
 local function me()
     local s = ns.db.stats
@@ -69,7 +70,7 @@ streak(10, "Unstoppable", "Ability_Warrior_Charge")
 streak(15, "Godlike", "Spell_Holy_PowerInfusion")
 streak(20, "Legendary", "INV_Misc_Head_Dragon_01")
 streak(30, "Wicked Sick", "Spell_Shadow_UnholyFrenzy")
-local function mk(n, name, icon) ach("m" .. n, name, ("Kill %d enemies within %d seconds of each other."):format(n, MULTI_WINDOW), icon, function(r) return r.bestMulti >= n end) end
+local function mk(n, name, icon) ach("m" .. n, name, ("%d kills, each within %ds of the last."):format(n, MULTI_WINDOW), icon, function(r) return r.bestMulti >= n end) end
 mk(2, "Double Kill", "Ability_Warrior_Cleave")
 mk(3, "Triple Kill", "Ability_Whirlwind")
 mk(4, "Multi Kill", "Ability_Warrior_Bladestorm")
@@ -78,7 +79,7 @@ mk(6, "Monster Kill", "Ability_Warrior_Rampage")
 ach("rev1", "Revenge", "Kill the last player who killed you.", "Ability_Warrior_Revenge", function(r) return c(r, "revenge") >= 1 end)
 ach("rev10", "Served Cold", "Get 10 revenge kills.", "Ability_Warrior_Revenge", function(r) return c(r, "revenge") >= 10 end)
 ach("rev50", "Grudge Holder", "Get 50 revenge kills.", "Spell_Shadow_Charm", function(r) return c(r, "revenge") >= 50 end)
-ach("end1", "Spree Survivor", "Reach a streak of 5 or more before falling.", "INV_Misc_Bone_HumanSkull_01", function(r) return c(r, "spreeEnded") >= 1 end)
+ach("end1", "Spree Survivor", "Fall after a streak of 5 or more.", "INV_Misc_Bone_HumanSkull_01", function(r) return c(r, "spreeEnded") >= 1 end)
 ach("kos1", "Executioner", "Kill a player on Kill on Sight.", "Interface\\TargetingFrame\\UI-TargetingFrame-Skull", function(r) return c(r, "kos") >= 1 end)
 ach("kos25", "Judge, Jury", "Kill 25 players on Kill on Sight.", "Ability_Warrior_Decisivestrike", function(r) return c(r, "kos") >= 25 end)
 ach("kos100", "List Keeper", "Kill 100 players on Kill on Sight.", "INV_Misc_Note_02", function(r) return c(r, "kos") >= 100 end)
@@ -90,15 +91,15 @@ ach("h1", "Cut the Lifeline", "Kill an enemy healer.", "Spell_Holy_FlashHeal", f
 ach("h50", "Healer Hunter", "Kill 50 enemy healers.", "Spell_Holy_SealOfSalvation", function(r) return c(r, "healer") >= 50 end)
 ach("st5", "Eyes Open", "Catch 5 enemies going into stealth.", "Ability_Stealth", function(r) return c(r, "stealth") >= 5 end)
 ach("sp10", "Lookout", "Report 10 enemy sightings.", "INV_Misc_Spyglass_03", function(r) return c(r, "spot") >= 10 end)
-ach("cls", "Every Class", "Kill at least one enemy of every class you've met (8 or more).", "INV_Misc_Book_11", function(r) return classesBeaten(r) >= 8 end)
+ach("cls", "Every Class", "Kill enemies of 8 classes.", "INV_Misc_Book_11", function(r) return classesBeaten(r) >= 8 end)
 ach("z5", "Wide Reach", "Get kills in 5 zones.", "INV_Misc_Map_01", function(r) return zonesWon(r) >= 5 end)
 ach("z15", "Nowhere to Hide", "Get kills in 15 zones.", "INV_Misc_Map02", function(r) return zonesWon(r) >= 15 end)
 ach("nem10", "Nemesis", "Kill the same enemy player 10 times.", "Spell_Shadow_DeathScream", function(r) return nemesisKills(r) >= 10 end)
 ach("nem25", "Personal Problem", "Kill the same enemy player 25 times.", "Spell_Shadow_SoulLeech_3", function(r) return nemesisKills(r) >= 25 end)
 ach("sess10", "Busy Night", "Get 10 kills in one session.", "Spell_Nature_TimeStop", function() return session.kills >= 10 end)
 ach("sess25", "Long Night", "Get 25 kills in one session.", "Spell_Nature_TimeStop", function() return session.kills >= 25 end)
-ach("flaw", "Flawless", "Get 10 kills in one session without dying.", "Spell_Holy_DivineShield", function() return session.kills >= 10 and session.deaths == 0 end)
-ach("d100", "Undeterred", "Be killed by enemy players 100 times and keep going.", "Spell_Holy_Resurrection", function(r) return r.deaths >= 100 end)
+ach("flaw", "Flawless", "10 kills in a session, no deaths.", "Spell_Holy_DivineShield", function() return session.kills >= 10 and session.deaths == 0 end)
+ach("d100", "Undeterred", "Fall to enemy players 100 times.", "Spell_Holy_Resurrection", function(r) return r.deaths >= 100 end)
 Stats.ACH = ACH
 
 local function iconPath(i)
@@ -157,8 +158,10 @@ function Stats.OnKill(victim, guild)
     if t - multi.last <= MULTI_WINDOW then multi.n = multi.n + 1 else multi.n = 1 end
     multi.last = t
     if multi.n > r.bestMulti then r.bestMulti = multi.n end
-    local v = rival(r, victim)
-    v.k = v.k + 1; v.t = GetServerTime(); v.g = guild or v.g
+    -- (an unnamed kill counts, but it's nobody's rival: "the same enemy
+    -- player 10 times" isn't ten players nobody could name)
+    local v = victim ~= Stats.UNNAMED and rival(r, victim) or {}
+    v.k = (v.k or 0) + 1; v.t = GetServerTime(); v.g = guild or v.g
     local seen = ns.Radar and ns.Radar.Seen(victim)
     local class = seen and seen.class
     if class then r.class[class] = (r.class[class] or 0) + 1; v.c = class end
@@ -314,5 +317,8 @@ end
 function Stats.Init()
     M = ns.WF
     session.start = GetServerTime()
+    for _, r in pairs(ns.db.stats) do
+        if type(r) == "table" and type(r.vs) == "table" then r.vs[Stats.UNNAMED] = nil end
+    end
     checkAch(me(), true)
 end

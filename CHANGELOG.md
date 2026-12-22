@@ -2,6 +2,17 @@
 
 Versioning: the third number counts the meaningful changes made since the second number last went up.
 
+## 0.3.4
+
+- **Removed bounties stay removed.** A bounty an officer took down came back when whoever posted it logged in.
+- **One alert for one enemy.** When several members see the same Kill on Sight player, it's one entry, one pin and one alert, moved to where they were seen last.
+- **Marks no longer cover your windows.** The icons over nameplates were drawn on top of open bags and windows.
+- You can't witness your own bounty claim (on WoW Forever, you could).
+- A loading screen no longer sets off "vanished near you" alerts.
+- Kills the game counts without naming anyone still count, two in a row included, but aren't one rival, and don't earn Nemesis.
+- Lighter: the radar ignores creatures' nameplates and rests when nobody is around, and Kill on Sight looks names up in an index.
+- Shorter achievement texts, so they fit their column.
+
 ## 0.3.3
 
 **RUIN Warfront is back**, as RUIN's home for world PvP.

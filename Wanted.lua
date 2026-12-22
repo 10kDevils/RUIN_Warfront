@@ -24,7 +24,6 @@ local DEDUPE = 20                -- the same kill reported twice within this man
 local HOSTILE_PLAYER = 0x440     -- COMBATLOG_OBJECT_TYPE_PLAYER | COMBATLOG_OBJECT_REACTION_HOSTILE
 
 local M, db
-local ui = { view = "Most Wanted" }
 local U = ns.U
 
 local function now() return GetServerTime() end
@@ -149,7 +148,9 @@ local lastKill = {}
 
 local function reportKill(victim, guild)
     if type(victim) ~= "string" or victim == "" or secret(victim) then return end
-    if lastKill[key(victim)] and GetTime() - lastKill[key(victim)] < DEDUPE then return end
+    -- the same player can't die twice this fast; two nobody could name can
+    local again = victim == ns.Stats.UNNAMED and 1 or DEDUPE
+    if lastKill[key(victim)] and GetTime() - lastKill[key(victim)] < again then return end
     lastKill[key(victim)] = GetTime()
     local p = R:GetPlayer()
     local d = { k = p.name, v = victim, vg = guild, z = myZone(), t = now() }
@@ -264,7 +265,7 @@ local function onKillsChanged()
     local victim, guild = deadEnemyName()
     C_Timer.After(2, function()
         if GetTime() - lastHonor < 4 then return end                -- the message named it
-        reportKill(victim or "an enemy player", guild)
+        reportKill(victim or ns.Stats.UNNAMED, guild)
     end)
 end
 Wanted.OnKillsChanged = onKillsChanged

@@ -317,9 +317,12 @@ end
 
 -- A rogue or druid (or night elf) near you whose nameplate goes while alive:
 -- most likely stealth (or Vanish, Shadowmeld).
+local leaving = false
 local function onPlateGone(_, unit)
+    local any = false
     for _, e in pairs(seen) do
         if e.unit == unit then
+            any = true
             local alive = not e.dead
             local dead = UnitIsDeadOrGhost and UnitIsDeadOrGhost(unit)
             if dead ~= nil and not U.secret(dead) then alive = not dead end
@@ -328,14 +331,14 @@ local function onPlateGone(_, unit)
                 local ok, _, race = pcall(UnitRace, unit)
                 stealthy = ok and race == "NightElf"
             end
-            if alive and stealthy and e.near and not (e.stealthT and now() - e.stealthT < 5) then
+            if alive and stealthy and e.near and not leaving and not (e.stealthT and now() - e.stealthT < 5) then
                 stealthAlert(e, "vanished near you (stealth?)")
             end
             e.unit = nil
             e.last = now()
         end
     end
-    Radar.RefreshWindow()
+    if any then Radar.RefreshWindow() end
 end
 
 ---------------------------------------------------------------------------
@@ -546,12 +549,14 @@ end
 
 function Radar.ShareHealers()
     C_Timer.After(4 + math.random() * 10, function()
-        local me, n = R:GetPlayer().name, 0
+        local me, list = R:GetPlayer().name, {}
         for _, h in pairs(healers()) do
-            if U.same(h.by, me) and GetServerTime() - (h.t or 0) <= 7 * 86400 and n < 60 then
-                M:Send("HEALER", { n = h.n, c = h.c, g = h.g, t = h.t }, "ORG", nil, R.PRIORITY.BULK)
-                n = n + 1
-            end
+            if U.same(h.by, me) and GetServerTime() - (h.t or 0) <= 7 * 86400 then list[#list + 1] = h end
+        end
+        table.sort(list, function(a, b) return a.t > b.t end)
+        for i = 1, math.min(60, #list) do
+            local h = list[i]
+            M:Send("HEALER", { n = h.n, c = h.c, g = h.g, t = h.t }, "ORG", nil, R.PRIORITY.BULK)
         end
     end)
 end
@@ -566,7 +571,15 @@ function Radar.Init()
     learn(HEALER_ONLY_IDS, healerOnly)
     for k, h in pairs(healers()) do if GetServerTime() - (h.t or 0) > HEALER_KEEP then healers()[k] = nil end end
     M:Listen("HEALER", onHealer)
-    M:RegisterEvent("NAME_PLATE_UNIT_ADDED", function(_, unit) pcall(touch, unit); Radar.RefreshWindow() end)
+    -- every creature's nameplate comes through here too: only an enemy player's
+    -- is worth looking at the window for
+    M:RegisterEvent("NAME_PLATE_UNIT_ADDED", function(_, unit)
+        local ok, e = pcall(touch, unit)
+        if ok and e then Radar.RefreshWindow() end
+    end)
+    -- a loading screen takes every nameplate away: nobody went into stealth
+    M:RegisterEvent("PLAYER_LEAVING_WORLD", function() leaving = true end)
+    M:RegisterEvent("PLAYER_ENTERING_WORLD", function() leaving = false end)
     M:RegisterEvent("NAME_PLATE_UNIT_REMOVED", function(...) pcall(onPlateGone, ...) end)
     M:RegisterEvent("PLAYER_TARGET_CHANGED", function() pcall(touch, "target") end)
     M:RegisterEvent("UPDATE_MOUSEOVER_UNIT", function() pcall(touch, "mouseover") end)
@@ -580,6 +593,7 @@ function Radar.Init()
     -- every half second: who's still in view, and how close
     C_Timer.NewTicker(0.5, function()
         if not db().on then return end
+        if next(seen) == nil and not ui.forced and not (ui.win and ui.win:IsShown()) then return end
         for _, e in pairs(seen) do
             if e.unit and UnitExists and UnitExists(e.unit) then
                 local name = U.unitInfo(e.unit)

@@ -36,7 +36,7 @@ end
 -- A bounty can be taken down by whoever posted it, or an officer.
 local function canRemove(b)
     if not b then return false end
-    return b.practice or U.practicing() or U.amModerator() or U.same(UnitName("player"), b.by)
+    return b.practice or U.practicing() or U.amModerator() or U.same(R:GetPlayer().name, b.by)
 end
 
 function Bounties.Active()
@@ -57,12 +57,12 @@ end
 function Bounties.Post(target, kind, reward)
     target = R.Util.Trim(target or ""):sub(1, 40)
     if target == "" then return M:Print("Name the guild or player for the bounty.") end
-    if bountiesBy(UnitName("player")) >= BOUNTY_MAX_EACH then
+    if bountiesBy(R:GetPlayer().name) >= BOUNTY_MAX_EACH then
         return M:Print(("You have %d open bounties. Remove one first."):format(BOUNTY_MAX_EACH))
     end
     local now = GetServerTime()
     local b = { id = newId(), target = target, kind = kind == "Player" and "Player" or "Guild",
-                reward = R.Util.Trim(reward or ""):sub(1, 40), by = UnitName("player"), t = now,
+                reward = R.Util.Trim(reward or ""):sub(1, 40), by = R:GetPlayer().name, t = now,
                 exp = now + BOUNTY_DAYS * 86400 }
     if U.practicing() then b.practice = true end
     db().bounties[b.id] = b
@@ -73,29 +73,60 @@ function Bounties.Post(target, kind, reward)
     return b
 end
 
+-- What was taken down, until it would have ended anyway. Whoever posted it may
+-- have been offline when an officer removed it, and would bring it back to the
+-- whole org when they log in and share their bounties.
+local function gone()
+    local d = db()
+    d.bountiesGone = type(d.bountiesGone) == "table" and d.bountiesGone or {}
+    for id, g in pairs(d.bountiesGone) do if type(g) ~= "table" or (g.u or 0) < GetServerTime() then d.bountiesGone[id] = nil end end
+    return d.bountiesGone
+end
+-- by whoever posted it: posting under someone else's id and removing that
+-- doesn't take the real one down (an officer's removal covers any poster)
+local function markGone(id, b)
+    gone()[id] = { u = b and b.exp or (GetServerTime() + BOUNTY_DAYS * 86400), by = b and b.by or nil }
+end
+local function isGone(id, by)
+    local g = gone()[id]
+    return g ~= nil and (g.by == nil or U.same(g.by, by))
+end
+
 function Bounties.Remove(id)
     local b = db().bounties[id]
     if not canRemove(b) then return end
     db().bounties[id] = nil
-    if not b.practice then M:Send("BDEL", { id = id }, "ORG") end
+    if not b.practice then markGone(id, b); M:Send("BDEL", { id = id }, "ORG") end
     ns.Marks.RefreshAll(); refresh()
 end
 
-local function onBounty(_, b, sender)
-    if type(b) ~= "table" or type(b.id) ~= "string" or type(b.target) ~= "string" or type(b.exp) ~= "number" then return end
-    if b.exp > GetServerTime() + BOUNTY_DAYS * 86400 + 3600 then return end
+local telling = {}              -- bounties an officer is about to tell their poster are gone
+local function onBounty(_, d, sender)
+    local b = type(d) == "table" and { id = d.id, target = d.target, kind = d.kind, reward = d.reward, t = d.t, exp = d.exp } or nil
+    if not b or type(b.id) ~= "string" or #b.id > 32 or type(b.target) ~= "string" or type(b.exp) ~= "number" then return end
+    if b.exp > GetServerTime() + BOUNTY_DAYS * 86400 + 3600 or b.exp <= GetServerTime() then return end
+    if isGone(b.id, sender) then
+        -- their copy outlived its removal: one officer tells them
+        if U.amModerator() and not telling[b.id] and not U.same(sender, R:GetPlayer().name) then
+            telling[b.id] = true
+            C_Timer.After(2 + math.random() * 8, function()
+                if telling[b.id] then telling[b.id] = nil; M:Send("BDEL", { id = b.id }, "ORG") end
+            end)
+        end
+        return
+    end
     -- anyone in the org may post (the org channel only carries members), up
     -- to a few open bounties each; a bounty stays its first poster's
     local known = db().bounties[b.id]
     if known and not U.same(known.by, sender) then return end
     if not known and bountiesBy(sender) >= BOUNTY_MAX_EACH then return end
     b.t = U.sane(b.t) or GetServerTime()
-    b.by, b.practice = sender, nil
+    b.by = sender
     b.target = b.target:sub(1, 40)
     b.reward = type(b.reward) == "string" and b.reward:sub(1, 40) or ""
     b.kind = b.kind == "Player" and "Player" or "Guild"
     db().bounties[b.id] = b
-    if not known and b.exp > GetServerTime() then
+    if not known then
         M:Toast(("Bounty on %s %s%s, posted by %s"):format(b.kind == "Player" and "player" or "guild", b.target,
             b.reward ~= "" and (" (" .. b.reward .. ")") or "", W.ClassName(sender)))
     end
@@ -103,8 +134,12 @@ local function onBounty(_, b, sender)
 end
 
 local function onDelete(_, d, sender)
-    local b = type(d) == "table" and type(d.id) == "string" and db().bounties[d.id]
-    if b and (U.same(b.by, sender) or U.moderator(sender)) then db().bounties[d.id] = nil; ns.Marks.RefreshAll(); refresh() end
+    if type(d) ~= "table" or type(d.id) ~= "string" or #d.id > 32 then return end
+    telling[d.id] = nil                      -- someone else told them
+    local b = db().bounties[d.id]
+    if not (U.moderator(sender) or (b and U.same(b.by, sender))) then return end
+    markGone(d.id, b)
+    if b then db().bounties[d.id] = nil; ns.Marks.RefreshAll(); refresh() end
 end
 
 function Bounties.Match(name, guild)
@@ -161,10 +196,14 @@ function Bounties.ClaimKill()
     return c
 end
 
-local function onClaim(_, c, sender)
-    if type(c) ~= "table" or type(c.id) ~= "string" or type(c.b) ~= "string" or type(c.v) ~= "string" then return end
+local function onClaim(_, d, sender)
+    local c = type(d) == "table" and { id = d.id, b = d.b, v = d.v, vg = d.vg, gu = d.gu, t = d.t, map = d.map, x = d.x, y = d.y } or nil
+    if not c or type(c.id) ~= "string" or #c.id > 32 or type(c.b) ~= "string" or type(c.v) ~= "string" then return end
     if db().claims[c.id] then return end
-    c.by, c.confirmed, c.practice = sender, nil, nil
+    c.v = c.v:sub(1, 48)
+    c.vg = type(c.vg) == "string" and c.vg:sub(1, 48) or nil
+    if type(c.x) ~= "number" or type(c.y) ~= "number" then c.map = nil end
+    c.by = sender
     c.t = U.sane(c.t) or GetServerTime()
     db().claims[c.id] = c
     local near = type(c.map) == "number" and select(3, R.Map:Offset(c.map, c.x, c.y))
@@ -177,7 +216,7 @@ end
 
 local function onConfirm(_, d, sender)
     local c = type(d) == "table" and type(d.c) == "string" and db().claims[d.c]
-    if not c or c.confirmed or U.short(sender) == U.short(c.by or "") then return end
+    if not c or c.confirmed or U.same(sender, c.by) then return end
     c.confirmed = sender
     M:Toast(("Bounty confirmed: %s killed %s%s, witnessed by %s."):format(W.ClassName(c.by), c.v,
         c.vg and (" <" .. c.vg .. ">") or "", W.ClassName(sender)), { sound = true })
@@ -189,12 +228,12 @@ end
 function Bounties.Confirm(id)
     local now, best = GetServerTime(), nil
     for cid, c in pairs(db().claims) do
-        local open = not c.confirmed and now - (c.t or 0) <= CLAIM_SECONDS and c.by ~= UnitName("player")
+        local open = not c.confirmed and now - (c.t or 0) <= CLAIM_SECONDS and not U.same(c.by, R:GetPlayer().name)
         if open and (cid == id or (not id and (not best or c.t > best.t))) then best = c end
     end
     if not best then return M:Print("No bounty claim waiting for a witness.") end
     M:Send("CONFIRM", { c = best.id }, "ORG", nil, R.PRIORITY.ALERT)
-    onConfirm(nil, { c = best.id }, UnitName("player"))
+    onConfirm(nil, { c = best.id }, R:GetPlayer().name)
 end
 
 function Bounties.OpenClaims()
@@ -284,7 +323,7 @@ function Bounties.Build(page)
             or (C.gold .. "needs a witness · " .. W.Duration(CLAIM_SECONDS - (GetServerTime() - (c.t or 0))) .. " left|r")
         row.text:SetText(("%s killed %s%s|r%s  %s"):format(W.ClassName(c.by), C.white, c.v,
             c.vg and (C.dim .. " <" .. c.vg .. ">|r") or "", state))
-        local mine = U.short(c.by or "") == U.short(UnitName("player") or "")
+        local mine = U.same(c.by, R:GetPlayer().name)
         row.ok:SetShown(not c.confirmed and not mine)
         row.ok:SetScript("OnClick", function() Bounties.Confirm(c.id) end)
     end)

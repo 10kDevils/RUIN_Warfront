@@ -49,12 +49,14 @@ function Marks.ForUnit(unit)
     return Marks.For(name, guild, class), name, guild, class
 end
 
+-- It keeps its owner's strata, just above it: marks on nameplates used to be
+-- drawn over open windows and bags.
 local function strip(owner, keyName)
     local s = owner[keyName]
     if s then return s end
     s = CreateFrame("Frame", nil, owner)
     s:SetSize(ICON * 4 + 6, ICON)
-    s:SetFrameStrata("HIGH")
+    s:SetFrameLevel((owner:GetFrameLevel() or 0) + 20)
     s.icons = {}
     for i = 1, 4 do
         local t = s:CreateTexture(nil, "OVERLAY")
@@ -122,6 +124,7 @@ end
 function Marks.RefreshAll()
     forget()
     if ns.Wanted and ns.Wanted.ForgetRows then ns.Wanted.ForgetRows() end
+    if ns.KoS and ns.KoS.Forget then ns.KoS.Forget() end
     if C_NamePlate and C_NamePlate.GetNamePlates then
         local ok, plates = pcall(C_NamePlate.GetNamePlates)
         for _, plate in ipairs(ok and type(plates) == "table" and plates or {}) do

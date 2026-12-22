@@ -22,7 +22,7 @@ end
 local W = R.Widgets
 local C = W.COLORS
 
-local WF = R:RegisterModule("Warfront", { version = "0.3.3" })
+local WF = R:RegisterModule("Warfront", { version = "0.3.4" })
 ns.WF = WF
 
 local DB_VERSION = 2
